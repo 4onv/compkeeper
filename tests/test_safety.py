@@ -65,5 +65,18 @@ def test_ck_reads_only_its_own_environment_variable():
 def test_no_network_libraries_outside_the_adapter():
     for path in SRC.glob("*.py"):
         text = path.read_text(encoding="utf-8")
+        if path.name == "adapter.py":  # one exception, checked below: the opt-in webhook for `ck watch`
+            text = text.replace("    import urllib.request\n", "", 1)
         for lib in ("import requests", "import urllib", "import http", "import socket", "import httpx"):
             assert lib not in text, f"{path.name} uses {lib}"
+
+
+def test_the_only_other_network_call_is_the_opt_in_webhook():
+    """Besides the kaggle package, ck reaches the network only in post_webhook, only for an https URL from ck.toml."""
+    import inspect
+
+    from compkeeper import adapter
+
+    text = (SRC / "adapter.py").read_text(encoding="utf-8")
+    assert text.count("urllib.request.urlopen") == 1 and "urlopen" in inspect.getsource(adapter.post_webhook)
+    assert adapter.post_webhook("http://example.invalid/hook", "x") is False  # https only, refused before any call

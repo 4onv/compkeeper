@@ -26,6 +26,8 @@ class Config:
     output_file: str = "submission.csv"  # code competitions: the file your notebook writes
     team: str = ""  # optional: your team name on the leaderboard (auto-detected if empty)
     profile: dict = field(default_factory=dict)  # [profile]: overrides for what ck detected (see `ck profile`)
+    watch_desktop: bool = False  # [watch] desktop: `ck watch` shows a desktop notification per result
+    watch_webhook: str = ""  # [watch] webhook: `ck watch` posts each result there (a secret; never printed)
 
     @property
     def state_dir(self) -> Path:
@@ -59,6 +61,11 @@ output_file = "{output_file}"
 # Only changes how times are shown. Stored times are always UTC. Example: "America/Chicago"
 display_tz = "UTC"
 
+# `ck watch` waits for your submissions to score and prints each result. It can also tell you elsewhere:
+[watch]
+desktop = false   # true: a desktop notification for each result
+# webhook = "https://discord.com/api/webhooks/..."   # Discord or Slack. The URL is a password: keep this file private.
+
 # ck reads the competition's rules itself (see them with: ck profile). Uncomment a line only to correct it.
 [profile]
 # direction = "lower"          # higher or lower scores are better
@@ -67,6 +74,21 @@ display_tz = "UTC"
 # file_types = [".csv", ".zip"]      # file endings Kaggle accepts here
 # kind = "simulation"          # file, notebook, simulation or no_leaderboard
 """
+
+
+def _watch_settings(watch) -> tuple[bool, str]:
+    """The [watch] table: desktop (true/false) and webhook (an https:// URL, kept secret)."""
+    if not isinstance(watch, dict) or set(watch) - {"desktop", "webhook"}:
+        raise UsageError("[watch] in ck.toml may only hold desktop and webhook.", "Fix the [watch] table in ck.toml.")
+    desktop, webhook = watch.get("desktop", False), watch.get("webhook", "")
+    if not isinstance(desktop, bool):
+        raise UsageError("[watch] desktop must be true or false without quotes.", "Write it like this: desktop = true")
+    if not isinstance(webhook, str) or (webhook and not webhook.startswith("https://")):
+        raise UsageError(
+            "[watch] webhook must be an https:// address.",
+            'Copy the webhook URL from Discord or Slack: webhook = "https://..."',
+        )
+    return desktop, webhook
 
 
 def write_default(root: Path, competition: str, output_file: str = "submission.csv") -> Path:
@@ -106,14 +128,15 @@ def load(start: Path) -> Config:
             "Write it like this: allow_submit = false",
         )
     top_level = {"competition", "reserve", "allow_submit", "fill_queue", "output_file", "display_tz", "team"}
-    misplaced = (
-        [k for k in (data.get("profile") or {}) if k in top_level] if isinstance(data.get("profile"), dict) else []
-    )
-    if misplaced:
-        raise UsageError(
-            f"'{misplaced[0]}' in ck.toml is inside the [profile] table, so ck can't see it.",
-            f"Move the {misplaced[0]} line above the [profile] line.",
-        )
+    for table in ("watch", "profile"):
+        section = data.get(table)
+        misplaced = [k for k in section if k in top_level] if isinstance(section, dict) else []
+        if misplaced:
+            raise UsageError(
+                f"'{misplaced[0]}' in ck.toml is inside the [{table}] table, so ck can't see it.",
+                f"Move the {misplaced[0]} line above the [{table}] line.",
+            )
+    desktop, webhook = _watch_settings(data.get("watch", {}))
     try:
         overrides = check_overrides(data.get("profile", {}))
     except ValueError as e:
@@ -130,4 +153,6 @@ def load(start: Path) -> Config:
         output_file=str(data.get("output_file", "submission.csv")),
         team=str(data.get("team", "")),
         profile=overrides,
+        watch_desktop=desktop,
+        watch_webhook=webhook,
     )

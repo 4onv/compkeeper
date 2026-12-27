@@ -430,6 +430,29 @@ def _ref_or_raise(resp) -> int | None:
     return int(ref) if ref else None
 
 
+def post_webhook(url: str, text: str, timeout: float = 10.0) -> bool:
+    """Post one short message to a chat webhook (Discord, Slack, or anything that takes the same JSON).
+
+    The only network call ck makes outside the kaggle package, and only when ck.toml sets [watch] webhook.
+    Returns False on any failure and never raises. The URL is a secret: it is never printed, logged or stored.
+    """
+    import json
+    import urllib.request
+
+    if not url.startswith("https://"):
+        return False
+    key = "content" if "discord" in url.lower() else "text"  # Discord reads "content"; Slack and most others "text"
+    body = json.dumps({key: text[:1900]}).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=body, headers={"Content-Type": "application/json", "User-Agent": "compkeeper"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return 200 <= resp.status < 300
+    except Exception:
+        return False
+
+
 def _http_status(e: Exception) -> int | None:
     resp = getattr(e, "response", None)
     return getattr(resp, "status_code", None) if resp is not None else None
@@ -455,7 +478,7 @@ def _translate(e: Exception, status: int | None):
             status=404,
         )
     if status == 429:
-        return ApiError("Kaggle says too many requests.", "Wait a few minutes, then try again.", definite=True)
+        return ApiError("Kaggle says too many requests.", "Wait a few minutes, then try again.", True, 429)
     if definite:
         return ApiError(
             f"Kaggle rejected the request: {str(e)[:200]}", "Check the names and options you gave.", True, status

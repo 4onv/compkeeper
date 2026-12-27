@@ -10,8 +10,8 @@ import os
 import sys
 from pathlib import Path
 
-from . import SCHEMA, __version__, core, render
-from .adapter import KaggleAdapter
+from . import SCHEMA, __version__, core, notify, render
+from .adapter import KaggleAdapter, post_webhook
 from .config import Config, load, write_default
 from .errors import EXIT_OK, CkError, UsageError
 from .store import Store
@@ -72,6 +72,10 @@ def build_parser() -> argparse.ArgumentParser:
     add("status", "Slots left today, reset time, pending scores, GPU/TPU quota")
     sp = add("profile", "This competition's rules as ck sees them, where each came from, and how to correct them")
     sp.add_argument("--refresh", action="store_true", help="read the rules from Kaggle again (read-only)")
+    sp = add("watch", "Wait for pending submissions to score, then report each result (Ctrl-C stops)")
+    sp.add_argument("--once", action="store_true", help="check one time and exit (for cron jobs and agents)")
+    sp.add_argument("--interval", type=int, help="seconds between checks (default 120, 300 for notebooks; min 60)")
+    sp.add_argument("--quiet", action="store_true", help="no desktop or webhook message this time, only the terminal")
     sp = add("subs", "List your submissions and scores")
     sp.add_argument("--sync", action="store_true", help="also record newly scored submissions in the history")
     sp.add_argument("-n", type=int, default=20, help="how many to show (default 20)")
@@ -106,12 +110,32 @@ def make_context(root: Path, adapter=None) -> core.Context:
     return core.Context(cfg, adapter or KaggleAdapter(), Store(cfg.db_path))
 
 
+def _watch(ctx: core.Context, a) -> dict:
+    """`ck watch`: print each result as it comes in, and pass it on to the desktop and webhook if ck.toml says so."""
+    tz = ctx.cfg.display_tz
+
+    def report(d: dict) -> None:
+        text = render.watch_check(d, tz)
+        if text and not a.json:
+            print(text, flush=True)
+        events = d.get("events") or []
+        if events and not a.quiet:
+            message = "\n".join(f"{ctx.cfg.competition}: {e['text']}" for e in events)
+            if ctx.cfg.watch_desktop:
+                notify.desktop(message)
+            if ctx.cfg.watch_webhook and not post_webhook(ctx.cfg.watch_webhook, message):
+                print("Could not post to the webhook in ck.toml (check the address).", file=sys.stderr)
+
+    return core.watch(ctx, a.once, a.interval, report)
+
+
 # Every command that works on a competition folder: how to call core with the parsed arguments, and how to
 # print the result for people. `--json` prints the same dict instead. To add a command, add a core function,
 # a render function, a row here and a subparser in build_parser() (see ARCHITECTURE.md).
 COMMANDS = {
     "status": (lambda ctx, a: core.status(ctx), render.status),
     "profile": (lambda ctx, a: core.profile(ctx, a.refresh), render.profile),
+    "watch": (_watch, render.watch),
     "subs": (lambda ctx, a: core.subs(ctx, a.sync, a.n), render.subs),
     "lb snap": (lambda ctx, a: core.lb_snap(ctx, a.depth), render.lb_snap),
     "lb history": (lambda ctx, a: core.lb_history(ctx, a.top), render.lb_history),

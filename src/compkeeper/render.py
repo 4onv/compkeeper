@@ -235,3 +235,30 @@ def profile(d: dict, tz: str) -> str:
     lines.append("Settings you can put there: " + ", ".join(d["overrides"]) + ".")
     lines.append("Read the competition's rules again: ck profile --refresh")
     return "\n".join(lines)
+
+
+def watch_check(d: dict, tz: str) -> str:
+    """One check of `ck watch`, as it happens."""
+    if "error" in d:
+        return f"Kaggle did not answer ({d['error']['message']}). Trying again in {d['next_check_s']}s."
+    lines = [f"{show(parse_iso(d['checked_utc']), tz)}  {e['text']}" for e in d["events"]]
+    if d["first_check"]:
+        lines.append("First check: ck noted the results you already have and will report new ones.")
+    if d.get("next_check_s"):
+        lines.append(f"{d['pending']} still pending. Next check in {human_delta(d['next_check_s'])}. Ctrl-C stops.")
+    return "\n".join(lines)
+
+
+def watch(d: dict, tz: str) -> str:
+    """The summary when `ck watch` ends (each result was already printed as it came in)."""
+    if d["stopped"]:
+        head = "Stopped."
+    elif d["pending"] == 0:
+        head = "Nothing is pending."
+    else:
+        head = f"{d['pending']} still pending."
+    found = len(d["events"])
+    tail = f" {found} new result(s) in {d['checks']} check(s)." if d["checks"] else ""
+    if not found and d["checks"] == 1 and d["pending"] == 0 and not d["first_check"]:
+        tail = " No new results since the last check."
+    return head + tail

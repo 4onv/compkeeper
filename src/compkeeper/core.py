@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import time
 import uuid
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -21,7 +22,7 @@ from . import profile as profile_mod
 from . import queue as queue_mod
 from .adapter import Adapter, CompInfo, Sample, Submission, rank_rows
 from .config import Config
-from .errors import AuthError, CkError, LimitError, UsageError
+from .errors import ApiError, AuthError, CkError, LimitError, UsageError
 from .fileshape import read_shape
 from .lock import file_lock
 from .profile import Profile
@@ -309,6 +310,132 @@ def subs(ctx: Context, sync: bool = False, limit: int = 20) -> dict:
         "synced": sync,
         "new_events": new_events,
         "reconciled": reconciled,
+    }
+
+
+# ---------------------------------------------------------------------------
+# watch: wait for submissions to score
+# ---------------------------------------------------------------------------
+WATCH_DEFAULT_INTERVAL = 120  # seconds between checks
+WATCH_NOTEBOOK_INTERVAL = 300  # notebook reruns take hours: check less often
+WATCH_MIN_INTERVAL = 60  # never check Kaggle more often than this
+WATCH_MAX_INTERVAL = 900  # quiet stretches back off up to this
+
+
+def _watch_event(s: Submission, new_best: bool, direction: str, rating: bool) -> dict:
+    kind = outcome(s)
+    reason = (s.error or "").strip().splitlines()[0][:200] if s.error else ""
+    if kind == "scored":
+        what = "Rated" if rating else "Scored"
+        text = f"{what}: '{s.description}' public {s.public_score}"
+        if s.private_score is not None and s.private_score != s.public_score:
+            text += f", private {s.private_score}"
+        if new_best:
+            text += f" (your new best; {DIRECTION_WORDS[direction]})"
+    elif kind == "failed":
+        text = f"Failed: '{s.description}': {reason or 'Kaggle gave no reason'}"
+    elif kind == "replaced":
+        text = f"Replaced by the private rerun: '{s.description}' (not an error on your side)"
+    else:
+        text = f"Finished: '{s.description}' (this competition shows no score)"
+    return {**_sub_dict(s), "new_best": new_best, "text": text}
+
+
+DIRECTION_WORDS = {"higher": "higher is better", "lower": "lower is better", "unknown": "direction unknown"}
+
+
+def watch_check(ctx: Context) -> dict:
+    """One check: which of your submissions finished since the last check. Reads Kaggle; writes only .ck/."""
+    prof = ctx.profile()
+    items = ctx.adapter.submissions(ctx.cfg.competition)  # the newest 100: anything still pending is among them
+    _record_scores(ctx, items)
+    seen = {
+        r["dedupe_key"]
+        for r in ctx.store.db.execute(
+            "SELECT dedupe_key FROM events WHERE kind='watch_seen' AND competition=?", (ctx.cfg.competition,)
+        )
+    }
+    finished = [s for s in sorted(items, key=lambda x: x.date) if outcome(s) != "pending"]
+    # The very first check only remembers what had already finished, so old results are not reported as news.
+    first_check = ctx.store.add_event(iso(ctx.now()), "watch_started", ctx.cfg.competition, {}, ctx.cfg.competition)
+    best = best_of([s for s in finished if f"{s.ref}:{outcome(s)}" in seen], prof.direction)
+    events = []
+    for s in finished:
+        key = f"{s.ref}:{outcome(s)}"
+        if key in seen:
+            continue
+        ctx.store.add_event(iso(ctx.now()), "watch_seen", ctx.cfg.competition, {"ref": s.ref}, key)
+        if first_check:
+            continue
+        new_best = (
+            outcome(s) == "scored"
+            and s.public_score is not None
+            and prof.direction != "unknown"
+            and (best is None or better(s.public_score, best.public_score, prof.direction))
+        )
+        if new_best:
+            best = s
+        events.append(_watch_event(s, new_best, prof.direction, prof.score_kind == "rating"))
+    pending = [s for s in items if outcome(s) == "pending"]
+    return {
+        "competition": ctx.cfg.competition,
+        "checked_utc": iso(ctx.now()),
+        "first_check": first_check,
+        "events": events,
+        "pending": len(pending),
+        "pending_submissions": [_sub_dict(s) for s in pending],
+    }
+
+
+def watch(
+    ctx: Context,
+    once: bool = False,
+    interval: int | None = None,
+    report: Callable[[dict], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    max_checks: int | None = None,
+) -> dict:
+    """Check until nothing is pending (or once). report(d) gets each check as it happens.
+
+    Quiet checks back off (x1.5 up to 15 minutes); a check with news goes back to the base interval.
+    Too many requests (HTTP 429) or a dropped connection doubles the wait and keeps going. Ctrl-C stops cleanly:
+    everything seen so far is already saved.
+    """
+    report = report or (lambda d: None)
+    if interval is None:
+        interval = WATCH_NOTEBOOK_INTERVAL if ctx.profile().kind == "notebook" else WATCH_DEFAULT_INTERVAL
+    base = max(WATCH_MIN_INTERVAL, interval)
+    wait, checks, events, last, stopped = base, 0, [], None, False
+    try:
+        while True:
+            try:
+                last = watch_check(ctx)
+            except ApiError as e:
+                if once or (e.definite and e.status != 429):
+                    raise
+                wait = min(wait * 2, WATCH_MAX_INTERVAL)
+                report({"error": e.to_dict(), "next_check_s": wait})
+                sleep(wait)
+                continue
+            checks += 1
+            events += last["events"]
+            done = once or last["pending"] == 0 or (max_checks is not None and checks >= max_checks)
+            wait = base if last["events"] else min(int(wait * 1.5), WATCH_MAX_INTERVAL)
+            last["next_check_s"] = None if done else wait
+            report(last)
+            if done:
+                break
+            sleep(wait)
+    except KeyboardInterrupt:
+        stopped = True
+    return {
+        "competition": ctx.cfg.competition,
+        "checks": checks,
+        "events": events,
+        "pending": last["pending"] if last else None,
+        "pending_submissions": last["pending_submissions"] if last else [],
+        "first_check": bool(last and last["first_check"] and checks == 1),
+        "stopped": stopped,
     }
 
 
