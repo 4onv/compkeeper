@@ -19,9 +19,10 @@ from pathlib import Path
 
 from . import profile as profile_mod
 from . import queue as queue_mod
-from .adapter import Adapter, CompInfo, Sample, Submission, read_csv_shape
+from .adapter import Adapter, CompInfo, Sample, Submission, rank_rows
 from .config import Config
-from .errors import ApiError, AuthError, CkError, LimitError, UsageError
+from .errors import AuthError, CkError, LimitError, UsageError
+from .fileshape import read_shape
 from .lock import file_lock
 from .profile import Profile
 from .store import Store
@@ -196,15 +197,21 @@ def status(ctx: Context) -> dict:
     last = ctx.store.db.execute(
         "SELECT taken_utc FROM lb_snapshot WHERE competition=? ORDER BY id DESC LIMIT 1", (ctx.cfg.competition,)
     ).fetchone()
+    info = ctx.info()
+    ended = bool(info.deadline and info.deadline < now)
     return {
         "competition": ctx.cfg.competition,
+        "phase": "closed" if info.submissions_disabled else ("late" if ended else "open"),
+        "final_deadline_utc": iso(info.deadline) if info.deadline else None,
+        "total_submissions": lim.total,
+        "lifetime_cap_reached": lim.limited_by_total,
         "used_today": lim.used_today,
         "daily_limit": lim.limit,
         "reserve": ctx.cfg.reserve,
         "slots_usable_now": usable,
         "reset_utc": iso(reset),
         "seconds_to_reset": int((reset - now).total_seconds()),
-        "pending_scores": sum(1 for s in subs if s.status == "pending"),
+        "pending_scores": sum(1 for s in subs if outcome(s) == "pending"),
         "quota": quota_dict,
         "last_lb_snapshot_utc": last["taken_utc"] if last else None,
         "last_lb_snapshot_age_seconds": int((now - _parse(last["taken_utc"])).total_seconds()) if last else None,
@@ -216,6 +223,39 @@ def _parse(text: str):
     return parse_iso(text)
 
 
+def outcome(s: Submission) -> str:
+    """What happened to a submission, in Kaggle's many shapes:
+
+    pending   still scoring
+    scored    has a score (Kaggle sometimes marks these ERROR and still scores them)
+    failed    finished without a score and with an error, e.g. a notebook that crashed on the hidden data
+    replaced  "Replaced by Private Rerun": the private rerun took its place; not your error
+    done      finished without a score or an error (competitions without a leaderboard)
+    """
+    if s.status == "pending":
+        return "pending"
+    if "replaced by private rerun" in (s.error or "").lower():
+        return "replaced"
+    if s.public_score is not None or s.private_score is not None:
+        return "scored"
+    return "failed" if (s.status == "error" or s.error) else "done"
+
+
+def better(a: float, b: float, direction: str) -> bool:
+    """Is score a better than score b? Never claims better when the direction is unknown."""
+    return (a > b) if direction == "higher" else (a < b) if direction == "lower" else False
+
+
+def best_of(items: list[Submission], direction: str) -> Submission | None:
+    """The submission with the best public score (None when the direction is unknown or nothing scored)."""
+    best = None
+    for s in items:
+        if outcome(s) == "scored" and s.public_score is not None:
+            if best is None or better(s.public_score, best.public_score, direction):
+                best = s
+    return best if direction != "unknown" else None
+
+
 def _sub_dict(s: Submission) -> dict:
     return {
         "ref": s.ref,
@@ -223,14 +263,32 @@ def _sub_dict(s: Submission) -> dict:
         "description": s.description,
         "file": s.file_name,
         "status": s.status,
+        "outcome": outcome(s),
         "public_score": s.public_score,
         "private_score": s.private_score,
         "error": s.error or None,
     }
 
 
+def _record_scores(ctx: Context, items: list[Submission]) -> int:
+    """Log each finished submission once in the history. Returns how many were new.
+
+    Ratings in simulation competitions move after every game, so those are logged once per submission
+    (with the first rating), not once per change.
+    """
+    rating = ctx.profile().score_kind == "rating"
+    new = 0
+    for s in items:
+        if outcome(s) == "pending":
+            continue
+        key = f"{s.ref}:{outcome(s)}" if rating else f"{s.ref}:{s.status}:{s.public_score}:{s.private_score}"
+        if ctx.store.add_event(iso(ctx.now()), "score_seen", ctx.cfg.competition, _sub_dict(s), key):
+            new += 1
+    return new
+
+
 def subs(ctx: Context, sync: bool = False, limit: int = 20) -> dict:
-    items = ctx.adapter.submissions(ctx.cfg.competition)
+    items = ctx.adapter.submissions(ctx.cfg.competition, all_pages=sync or limit > 100)
     new_events = 0
     reconciled: list[dict] = []
     if sync:
@@ -239,16 +297,15 @@ def subs(ctx: Context, sync: bool = False, limit: int = 20) -> dict:
         ).fetchall()
         for row in pending:  # settle submits that were interrupted before Kaggle confirmed them
             reconciled.append({"message": row["message"], "result": _settle(ctx, row["key"], items)})
-        for s in items:
-            if s.status == "pending":
-                continue
-            key = f"{s.ref}:{s.status}:{s.public_score}:{s.private_score}"
-            if ctx.store.add_event(iso(ctx.now()), "score_seen", ctx.cfg.competition, _sub_dict(s), key):
-                new_events += 1
+        new_events = _record_scores(ctx, items)
+    direction = ctx.profile().direction
+    best = best_of(items, direction)
     return {
         "competition": ctx.cfg.competition,
         "submissions": [_sub_dict(s) for s in items[:limit]],
         "total": len(items),
+        "direction": direction,
+        "best": _sub_dict(best) if best else None,
         "synced": sync,
         "new_events": new_events,
         "reconciled": reconciled,
@@ -269,9 +326,25 @@ def _my_team(ctx: Context) -> str:
 
 def lb_snap(ctx: Context, depth: int = 100) -> dict:
     now = ctx.now()
-    rows = ctx.adapter.leaderboard(ctx.cfg.competition, depth)
+    raw = ctx.adapter.leaderboard(ctx.cfg.competition, depth)
+    # Host benchmark rows (named like 'reference.csv') are not teams: rank only the teams, like Kaggle shows them.
+    rows = rank_rows([(r.team_name, r.score) for r in raw if not profile_mod.is_benchmark(r.team_name)])
+    benchmarks = len(raw) - len(rows)
     if not rows:
-        raise ApiError("Kaggle returned an empty leaderboard.", "Check the competition name, then try again later.")
+        no_board = not ctx.info().metric
+        return {
+            "competition": ctx.cfg.competition,
+            "new_snapshot": False,
+            "taken_utc": iso(now),
+            "rows_saved": 0,
+            "benchmark_rows_skipped": benchmarks,
+            "your_rank": None,
+            "your_score": None,
+            "top_score": None,
+            "note": "This competition has no leaderboard (it is judged, or a write-up), so there is nothing to save."
+            if no_board
+            else "The leaderboard is empty: nobody has a score yet. Nothing was saved; try again later.",
+        }
     team = _my_team(ctx)
     mine = next((r for r in rows if team and r.team_name == team), None)
     with ctx.store.db:
@@ -305,11 +378,41 @@ def lb_snap(ctx: Context, depth: int = 100) -> dict:
         "new_snapshot": new,
         "taken_utc": iso(now),
         "rows_saved": len(rows),
+        "benchmark_rows_skipped": benchmarks,
         "your_rank": mine.rank if mine else None,
         "your_score": mine.score if mine else None,
         "top_score": rows[0].score,
         "note": note,
     }
+
+
+def behind(top: float, mine: float, direction: str) -> float:
+    """How far your score is behind a better one, always positive when they are ahead.
+
+    Unknown direction: the plain distance between the two scores."""
+    gap = top - mine if direction == "higher" else mine - top if direction == "lower" else abs(top - mine)
+    return round(gap, 6)
+
+
+GAP_NOTES = {
+    "higher": "gap = how far you are behind (higher is better); positive means they are ahead",
+    "lower": "gap = how far you are behind (lower is better); positive means they are ahead",
+    "unknown": "gap = distance between the two scores (ck doesn't know if higher or lower is better; see ck profile)",
+}
+
+
+def _history_direction(ctx: Context, snaps) -> str:
+    """The profile's direction; if unknown, the order of the last saved leaderboard (best is listed first)."""
+    direction = ctx.profile(fetch=False).direction
+    if direction == "unknown" and snaps:
+        scores = [
+            r["score"]
+            for r in ctx.store.db.execute(
+                "SELECT score FROM lb_row WHERE snapshot_id=? ORDER BY rank, rowid", (snaps[-1]["id"],)
+            )
+        ]
+        direction = profile_mod.board_direction(scores) or "unknown"
+    return direction
 
 
 def lb_history(ctx: Context, top: int = 10) -> dict:
@@ -318,6 +421,7 @@ def lb_history(ctx: Context, top: int = 10) -> dict:
     snaps = ctx.store.db.execute(
         "SELECT * FROM lb_snapshot WHERE competition=? ORDER BY taken_utc, id", (ctx.cfg.competition,)
     ).fetchall()
+    direction = _history_direction(ctx, snaps)
     out = []
     for s in snaps:
         first = ctx.store.db.execute(
@@ -336,15 +440,16 @@ def lb_history(ctx: Context, top: int = 10) -> dict:
                 "your_score": mine,
                 "top1_score": top1,
                 "topn_score": topn,
-                "gap_to_top1": None if mine is None or top1 is None else round(top1 - mine, 6),
-                "gap_to_topn": None if mine is None or topn is None else round(topn - mine, 6),
+                "gap_to_top1": None if mine is None or top1 is None else behind(top1, mine, direction),
+                "gap_to_topn": None if mine is None or topn is None else behind(topn, mine, direction),
             }
         )
     return {
         "competition": ctx.cfg.competition,
         "top_n": top,
+        "direction": direction,
         "snapshots": out,
-        "gap_note": "gap = top score minus your score; positive means the top is higher",
+        "gap_note": GAP_NOTES[direction],
     }
 
 
@@ -352,23 +457,23 @@ def lb_history(ctx: Context, top: int = 10) -> dict:
 # pre-submit file check
 # ---------------------------------------------------------------------------
 CREDENTIAL_NAMES = {"kaggle.json", "access_token"}
-DEFAULT_EXTENSIONS = {".csv", ".zip", ".gz", ".parquet"}  # used when the competition has no sample file
 PENDING_TOLERANCE = timedelta(minutes=10)  # PC-clock difference allowed when matching Kaggle's list
 PENDING_RELEASE_AFTER = timedelta(minutes=30)  # a pending submit Kaggle never listed is released after this
 
 
-def _sample(ctx: Context, refresh: bool = False) -> Sample | None:
-    """The sample_submission shape, downloaded once (read-only) and cached in .ck/."""
+def _sample(ctx: Context, name: str, refresh: bool = False) -> Sample | None:
+    """The shape of the sample file `name`, downloaded once (read-only) and cached in .ck/."""
     cache = ctx.cfg.state_dir / f"sample_{ctx.cfg.competition}.json"
     if cache.is_file() and not refresh:
         try:
             d = json.loads(cache.read_text(encoding="utf-8"))
-            return Sample(d["columns"], d["n_rows"], d.get("ext", ".csv")) if d else None
+            if d and d.get("name", name) == name:  # a cache from ck 0.1 has no name: it was the same file
+                return Sample(d["columns"], d["n_rows"], d.get("ext", ".csv"), name)
         except (ValueError, KeyError):
             pass
-    sample = ctx.adapter.sample(ctx.cfg.competition)
+    sample = ctx.adapter.sample(ctx.cfg.competition, name)
     ctx.cfg.state_dir.mkdir(parents=True, exist_ok=True)
-    data = {"columns": sample.columns, "n_rows": sample.n_rows, "ext": sample.ext} if sample else None
+    data = {"name": name, "columns": sample.columns, "n_rows": sample.n_rows, "ext": sample.ext} if sample else None
     cache.write_text(json.dumps(data), encoding="utf-8")
     return sample
 
@@ -416,63 +521,107 @@ def check_file(
         problems.append("This is a code competition: it takes a notebook, not a file.")
         fix = "Submit a notebook version instead: ck submit -k owner/notebook -v <version> -m MESSAGE"
     else:
-        sample = _sample(ctx, refresh)
-        allowed = {sample.ext} if sample else DEFAULT_EXTENSIONS
-        if path.suffix.lower() not in allowed:
-            problems.append(
-                f"File type {path.suffix or '(none)'} is not allowed here; use {' or '.join(sorted(allowed))}."
+        prof = ctx.profile(refresh=refresh)
+        types = prof.file_types
+        if not profile_mod.type_ok(path.name, types):
+            problems.append(f"File type {path.suffix or '(none)'} is not allowed here; use {' or '.join(types)}.")
+            fix = (
+                "Save your predictions in the right file type, then run: ck check " + file + ". If this competition "
+                "takes other types, list them as file_types in the [profile] table of ck.toml."
             )
-            fix = "Save your predictions in the right file type, then run: ck check " + file
-        elif sample is None:
+        elif prof.sample is None:
             notes.append(
-                "This competition has no sample submission, so only 'exists, not empty, right type' was checked."
+                "There is no sample submission ck can compare with (none, or several), so only 'exists, not empty, "
+                "right type' was checked."
             )
-        elif not sample.columns:
-            notes.append("The sample submission is not a CSV, so its columns and rows were not compared.")
+        elif prof.sample.endswith("/"):
+            notes.append(
+                f"The sample submission is a folder ({prof.sample}), so only 'exists, not empty, right type' "
+                "was checked."
+            )
         else:
-            got = read_csv_shape(path)
-            if got is None:
-                problems.append("The CSV has no header row.")
+            sample = _sample(ctx, prof.sample, refresh)
+            if sample is None or not sample.columns:
+                notes.append(f"ck can't read the sample file {prof.sample}, so columns and rows were not compared.")
             else:
-                if {c.lower() for c in got.columns} != {c.lower() for c in sample.columns}:
-                    problems.append(f"Columns differ. Expected {sample.columns}, got {got.columns}.")
-                if got.n_rows != sample.n_rows:
-                    problems.append(f"Row count differs. Expected {sample.n_rows}, got {got.n_rows}.")
-            if problems:
-                fix = (
-                    "Make the file match the competition's sample_submission.csv, then run: ck check "
-                    + file
-                    + ". If the competition changed its sample file, add --refresh."
-                )
+                got, why_not = read_shape(path)
+                if got is None and why_not.startswith(("ck can't read", "The zip does not")):
+                    notes.append(why_not)
+                elif got is None:
+                    problems.append(why_not)
+                else:
+                    if {c.lower() for c in got.columns} != {c.lower() for c in sample.columns}:
+                        problems.append(f"Columns differ. Expected {sample.columns}, got {got.columns}.")
+                    if got.n_rows != sample.n_rows:
+                        problems.append(f"Row count differs. Expected {sample.n_rows}, got {got.n_rows}.")
+                if problems:
+                    fix = (
+                        f"Make the file match the competition's sample file ({prof.sample}), then run: ck check "
+                        + file
+                        + ". If the competition changed its sample file, add --refresh."
+                    )
     return {"file": file, "path": str(path), "ok": not problems, "problems": problems, "notes": notes, "fix": fix}
 
 
 # ---------------------------------------------------------------------------
 # guarded submit (used by `ck submit`, `ck fill` and MCP)
 # ---------------------------------------------------------------------------
-def _live_slots(ctx: Context) -> tuple[int, int, int]:
-    """(used, limit, usable) read live from Kaggle. usable respects reserve."""
+LATE_NOTE = (
+    "Late submission: the competition has ended. Kaggle still scores it, but it does not count on the leaderboard."
+)
+
+
+@dataclass
+class Slots:
+    used: int
+    limit: int
+    usable: int  # what ck may still send now, after the reserve
+    late: bool = False  # after the final deadline, while Kaggle still takes submissions
+    capped: bool = False  # Kaggle's lifetime cap (not the daily limit) is what stops you
+
+
+def _live_slots(ctx: Context) -> Slots:
+    """The slot count read live from Kaggle. usable respects the reserve. Raises when nothing may be sent."""
     info = ctx.info()
     if not info.joined:
         raise AuthError(
             f"You have not joined '{info.slug}'.",
             f"Open https://www.kaggle.com/competitions/{info.slug}, click 'Join Competition', accept the rules.",
         )
-    if info.deadline and info.deadline < ctx.now():
-        raise UsageError(
-            "This competition has closed, so it takes no more submissions.", "Check the deadline on its page."
-        )
+    closed = UsageError(
+        "This competition has closed, so it takes no more submissions.", "Check the deadline on its page."
+    )
+    if info.submissions_disabled:
+        raise closed
+    late = bool(info.deadline and info.deadline < ctx.now())
     lim = ctx.adapter.limits(ctx.cfg.competition)
     if lim.remaining_now <= 0 and lim.used_today == 0:
+        if lim.limited_by_total:
+            raise _cap_error(lim.total)
+        if late:
+            raise closed
         raise UsageError(
             "Kaggle says you may send 0 submissions right now, and none are used today.",
             f"Check that you accepted the rules and are on a team: https://www.kaggle.com/competitions/{info.slug}",
         )
-    usable = min(lim.limit - lim.used_today - ctx.cfg.reserve, lim.remaining_now)
-    return lim.used_today, lim.limit, max(0, usable)
+    limit = lim.limit
+    if late:  # after the deadline Kaggle may allow more than the daily limit; it says how many
+        limit = max(limit, lim.used_today + lim.remaining_now)
+    usable = min(limit - lim.used_today - ctx.cfg.reserve, lim.remaining_now)
+    return Slots(lim.used_today, limit, max(0, usable), late, lim.limited_by_total)
 
 
-def _limit_error(ctx: Context, used: int, limit: int) -> LimitError:
+def _cap_error(total: int) -> LimitError:
+    return LimitError(
+        f"Lifetime cap reached: Kaggle allows this team no more submissions in this competition ({total} so far).",
+        "Nothing to wait for: the cap does not reset. Choose your final picks with: ck picks",
+    )
+
+
+def _limit_error(ctx: Context, slots: Slots) -> LimitError:
+    used, limit = slots.used, slots.limit
+    if slots.capped:
+        return _cap_error(used)
     left = int((next_reset(ctx.now()) - ctx.now()).total_seconds())
     h, m = left // 3600, left % 3600 // 60
     if used >= limit:
@@ -558,9 +707,10 @@ def _send(ctx: Context, entry: queue_mod.Entry, key: str, by: str) -> dict:
         raise _waiting_error(state)
     if state == "failed":
         st.drop_key(key)  # Kaggle did not accept it earlier: safe to retry
-    used, limit, usable = _live_slots(ctx)  # live re-check, right before sending
+    slots = _live_slots(ctx)  # live re-check, right before sending
+    usable = slots.usable
     if usable <= 0:
-        err = _limit_error(ctx, used, limit)
+        err = _limit_error(ctx, slots)
         event = {"by": by, "message": entry.message, "target": entry.describe(), "reason": err.message}
         st.add_event(iso(ctx.now()), "submit_refused", ctx.cfg.competition, event)
         raise err
@@ -679,23 +829,25 @@ def submit(
         check = _prepare(ctx, entry, from_cli, allow_outside)
         if not check["ok"]:
             raise UsageError("The file failed the pre-submit check: " + " ".join(check["problems"]), check["fix"] or "")
-        used, limit, usable = _live_slots(ctx)
+        slots = _live_slots(ctx)
         plan = {
             "competition": ctx.cfg.competition,
             "target": entry.describe(),
             "message": message,
             "by": by,
-            "used_today": used,
-            "daily_limit": limit,
+            "used_today": slots.used,
+            "daily_limit": slots.limit,
             "reserve": ctx.cfg.reserve,
-            "slots_left_after": max(0, usable - 1),
+            "slots_left_after": max(0, slots.usable - 1),
+            "late": slots.late,
+            "late_note": LATE_NOTE if slots.late else None,
             "check": check,
             "confirmed": confirm,
         }
         key = _key(ctx, entry, again)
         if not confirm:
-            if usable <= 0:
-                plan["blocked"] = _limit_error(ctx, used, limit).to_dict()
+            if slots.usable <= 0:
+                plan["blocked"] = _limit_error(ctx, slots).to_dict()
             elif not ctx.cfg.allow_submit:
                 plan["blocked"] = {"message": "Submitting is turned off in ck.toml (allow_submit = false)."}
             elif ctx.store.key_state(key) is not None:
@@ -723,7 +875,8 @@ def fill(ctx: Context, confirm: bool = False, by: str = "fill") -> dict:
 
 def _fill_locked(ctx: Context, confirm: bool, by: str) -> dict:
     entries = queue_mod.load_queue(ctx.cfg.queue_path)
-    used, limit, usable = _live_slots(ctx)
+    live = _live_slots(ctx)
+    used, limit, usable = live.used, live.limit, live.usable
     listed = None
     plan: list[tuple[dict, queue_mod.Entry | None, str]] = []
     slots = usable
@@ -763,6 +916,8 @@ def _fill_locked(ctx: Context, confirm: bool, by: str) -> dict:
         "daily_limit": limit,
         "reserve": ctx.cfg.reserve,
         "slots_usable_now": usable,
+        "late": live.late,
+        "late_note": LATE_NOTE if live.late else None,
         "entries": [],
         "error": None,
     }
@@ -827,7 +982,7 @@ def log(ctx: Context, limit: int = 20) -> dict:
     return {"competition": ctx.cfg.competition, "events": out[-limit:], "total": len(out)}
 
 
-TABLES = ["lb_snapshot", "lb_row", "quota_snapshot", "events", "submit_keys"]
+TABLES = ["lb_snapshot", "lb_row", "quota_snapshot", "events", "submit_keys", "profile_facts"]
 
 
 def export(ctx: Context, fmt: str, out_dir: str) -> dict:

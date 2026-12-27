@@ -148,10 +148,12 @@ def test_not_joined_closed_and_zero_allowance_get_clear_messages(env):
     env.fake.joined = True
     env.open()
     env.fake.deadline = datetime(2020, 1, 1, tzinfo=UTC)
+    env.fake.submissions_disabled = True  # Kaggle turned submissions off after the close
     with pytest.raises(UsageError) as e:
         core.submit(env.ctx, env.csv(), "m", confirm=True)
     assert "closed" in e.value.message
     env.fake.deadline = datetime(2100, 1, 1, tzinfo=UTC)
+    env.fake.submissions_disabled = False
     env.open()
     env.fake.max_daily = 0  # Kaggle reports no allowance at all (no team / rules not accepted)
     with pytest.raises(UsageError) as e:

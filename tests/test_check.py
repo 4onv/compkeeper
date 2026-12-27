@@ -39,7 +39,7 @@ def test_no_sample_means_only_basic_check(env):
 def test_sample_is_downloaded_once_and_cached(env):
     calls = []
     real = env.fake.sample
-    env.fake.sample = lambda slug: calls.append(1) or real(slug)
+    env.fake.sample = lambda slug, name: calls.append(1) or real(slug, name)
     core.check_file(env.ctx, env.csv())
     core.check_file(env.ctx, env.csv())
     assert len(calls) == 1

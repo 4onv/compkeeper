@@ -11,7 +11,6 @@ endorsed by Kaggle.
 from __future__ import annotations
 
 import contextlib
-import csv
 import io
 import re
 import sys
@@ -23,6 +22,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .errors import ApiError, AuthError, UsageError
+from .fileshape import Sample, read_csv_shape, read_shape  # noqa: F401  (Sample and read_csv_shape are re-exported)
 from .timeutil import as_utc, parse_iso, utc_day, utcnow
 
 MIN_KAGGLE_VERSION = "2.2.6"  # first release with submission limits, quota and the leaderboard `public` flag
@@ -75,6 +75,8 @@ class Limits:
     used_today: int
     limit: int  # daily limit
     remaining_now: int  # what Kaggle says you can still send right now
+    total: int = 0  # submissions so far, all days
+    limited_by_total: bool = False  # Kaggle's lifetime cap is what stops you now
 
 
 @dataclass
@@ -98,15 +100,6 @@ class LbRow:
 
 
 @dataclass
-class Sample:
-    """The competition's sample_submission.csv: column names and number of rows."""
-
-    columns: list[str]
-    n_rows: int
-    ext: str = ".csv"  # file type of the sample; submissions must use the same type
-
-
-@dataclass
 class Quota:
     gpu_used_h: float
     gpu_total_h: float
@@ -118,13 +111,12 @@ class Quota:
 class Adapter(Protocol):
     def comp_info(self, slug: str) -> CompInfo: ...
     def limits(self, slug: str) -> Limits: ...
-    def submissions(self, slug: str) -> list[Submission]: ...
+    def submissions(self, slug: str, all_pages: bool = False) -> list[Submission]: ...
     def leaderboard(self, slug: str, depth: int) -> list[LbRow]: ...
     def quota(self) -> Quota | None: ...
     def data_files(self, slug: str) -> list[str]: ...
     def pages(self, slug: str) -> dict[str, str]: ...
-    def sample(self, slug: str) -> Sample | None: ...
-    def sample_extension(self, slug: str) -> str | None: ...
+    def sample(self, slug: str, name: str) -> Sample | None: ...
     def submit_file(self, slug: str, path: str, message: str) -> int | None: ...
     def submit_code(self, slug: str, kernel: str, version: int, file_name: str, message: str) -> int | None: ...
 
@@ -134,17 +126,6 @@ def _score(text) -> float | None:
         return float(text)
     except (TypeError, ValueError):
         return None
-
-
-def read_csv_shape(path: Path) -> Sample | None:
-    """Header columns and data-row count of a CSV file (None if empty)."""
-    csv.field_size_limit(2**31 - 1)  # allow very long cells
-    with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:
-        reader = csv.reader(f)
-        header = next(reader, None)
-        if not header:
-            return None
-        return Sample([h.strip() for h in header], sum(1 for row in reader if row))
 
 
 def rank_rows(rows: list[tuple[str, float | None]]) -> list[LbRow]:
@@ -292,15 +273,36 @@ class KaggleAdapter:
         lim = self._call(api.competition_get_submission_limits, slug)
         info = self.comp_info(slug)
         limit = info.max_daily or (lim.num_today + lim.num_allowed_now)
-        return Limits(int(lim.num_today), int(limit), int(lim.num_allowed_now))
+        return Limits(
+            int(lim.num_today),
+            int(limit),
+            int(lim.num_allowed_now),
+            int(lim.num_total or 0),
+            bool(lim.limited_by_total),
+        )
 
-    def submissions(self, slug: str) -> list[Submission]:
-        api = self._client()
-        raw = self._call(api.competition_submissions, slug, page_size=100) or []
+    def _submission_pages(self, slug: str, all_pages: bool, group=None, max_pages: int = 50):
+        """Raw submissions, newest first: one page of 100, or every page (up to 5,000)."""
+        from kagglesdk.competitions.types.competition_api_service import ApiListSubmissionsRequest
+        from kagglesdk.competitions.types.competition_enums import SubmissionGroup
+
+        out, token = [], ""
+        for _ in range(max_pages if all_pages else 1):
+            req = ApiListSubmissionsRequest()
+            req.competition_name = slug
+            req.group = group or SubmissionGroup.SUBMISSION_GROUP_ALL
+            req.page_size = 100
+            req.page_token = token
+            resp = self._sdk(lambda k, req=req: k.competitions.competition_api_client.list_submissions(req))
+            out += [s for s in (resp.submissions or []) if s is not None]
+            token = resp.next_page_token
+            if not token:
+                break
+        return out
+
+    def submissions(self, slug: str, all_pages: bool = False) -> list[Submission]:
         out = []
-        for s in raw:
-            if s is None:
-                continue
+        for s in self._submission_pages(slug, all_pages):
             status = getattr(s.status, "name", str(s.status)).lower()
             out.append(
                 Submission(
@@ -367,29 +369,20 @@ class KaggleAdapter:
                 out[page.name.strip()] = re.sub(r"\s+", " ", text).strip()
         return out
 
-    def _sample_name(self, slug: str) -> str | None:
-        """Name of the competition's sample_submission file (read-only file list call)."""
-        names = self.data_files(slug, max_pages=1)
-        return next((n for n in names if n.lower().startswith("sample_submission")), None)
+    def sample(self, slug: str, name: str) -> Sample | None:
+        """Download one sample file (read-only) and read its columns and row count.
 
-    def sample_extension(self, slug: str) -> str | None:
-        name = self._sample_name(slug)
-        return Path(name).suffix.lower() if name else None
-
-    def sample(self, slug: str) -> Sample | None:
-        """Download sample_submission.csv (read-only) and read its header and row count."""
+        Returns Sample([], 0, ext, name) when ck can't read that type: only the file type is compared then.
+        """
         api = self._client()
-        wanted = self._sample_name(slug)
-        if wanted is None:
-            return None
-        ext = Path(wanted).suffix.lower()
-        if ext != ".csv":
-            return Sample([], 0, ext)  # only the file type is known; contents are not compared
+        ext = Path(name).suffix.lower()
         with tempfile.TemporaryDirectory() as tmp:
-            self._call(api.competition_download_file, slug, wanted, tmp, True, True, True)
-            path = next(Path(tmp).rglob(Path(wanted).name), None)
-            shape = read_csv_shape(path) if path else None
-            return Sample(shape.columns, shape.n_rows, ext) if shape else None
+            self._call(api.competition_download_file, slug, name, tmp, True, True, True)
+            path = next((p for p in Path(tmp).rglob("*") if p.is_file()), None)
+            shape, _ = read_shape(path) if path else (None, "")
+        if shape is None:
+            return Sample([], 0, ext, name)
+        return Sample(shape.columns, shape.n_rows, ext, name)
 
     # -- writes (only called after every guard has passed) -----------------
     def submit_file(self, slug: str, path: str, message: str) -> int | None:
@@ -502,6 +495,7 @@ class FakeAdapter:
         self.tags: list[str] = []
         self.files: list[str] | None = None  # None: made up from sample_value
         self.pages_value: dict[str, str] = {}
+        self.limits_value: Limits | None = None  # None: worked out from the seeded submissions
 
     @classmethod
     def from_fixture(cls, path) -> FakeAdapter:
@@ -529,6 +523,8 @@ class FakeAdapter:
         )
         fake.files, fake.pages_value = list(d["files"]), dict(d["pages"])
         fake.lb = [(name, score) for name, score in d["leaderboard"]]
+        lim = d["limits"]
+        fake.limits_value = Limits(lim["used_today"], c["max_daily"], lim["remaining_now"], len(d["submissions"]))
         for s in d["submissions"]:
             fake._subs.append(
                 Submission(
@@ -581,10 +577,12 @@ class FakeAdapter:
         return sum(1 for s in self._subs if utc_day(s.date) == today)
 
     def limits(self, slug: str) -> Limits:
+        if self.limits_value is not None:
+            return self.limits_value
         used = self._used_today()
-        return Limits(used, self.max_daily, max(0, self.max_daily - used))
+        return Limits(used, self.max_daily, max(0, self.max_daily - used), len(self._subs))
 
-    def submissions(self, slug: str) -> list[Submission]:
+    def submissions(self, slug: str, all_pages: bool = False) -> list[Submission]:
         return sorted(self._subs, key=lambda s: s.date, reverse=True)
 
     def leaderboard(self, slug: str, depth: int) -> list[LbRow]:
@@ -593,11 +591,8 @@ class FakeAdapter:
     def quota(self) -> Quota | None:
         return self.quota_value
 
-    def sample(self, slug: str) -> Sample | None:
+    def sample(self, slug: str, name: str) -> Sample | None:
         return self.sample_value
-
-    def sample_extension(self, slug: str) -> str | None:
-        return self.sample_value.ext if self.sample_value else None
 
     def _accept(self, kind: str, message: str, extra: dict) -> int:
         if self.fail_next_submit is not None:

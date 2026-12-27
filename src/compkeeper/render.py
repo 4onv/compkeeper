@@ -12,8 +12,14 @@ def _score(x) -> str:
 
 
 def status(d: dict, tz: str) -> str:
-    lines = [
-        f"Competition: {d['competition']}",
+    lines = [f"Competition: {d['competition']}"]
+    if d["phase"] == "late":
+        lines.append("The competition has ended. Kaggle still scores late submissions, but they are not ranked.")
+    elif d["phase"] == "closed":
+        lines.append("The competition has closed: it takes no more submissions.")
+    if d["lifetime_cap_reached"]:
+        lines.append(f"Lifetime cap reached: {d['total_submissions']} submissions in total, and Kaggle allows no more.")
+    lines += [
         f"Submissions today: {d['used_today']} of {d['daily_limit']} used (reserve {d['reserve']})",
         f"Slots ck can use now: {d['slots_usable_now']}",
         f"Daily count resets at 00:00 UTC ({show(parse_iso(d['reset_utc']), tz)}), "
@@ -43,11 +49,18 @@ def subs(d: dict, tz: str) -> str:
         return "No submissions yet."
     lines = [f"{'time (' + tz + ')':<22}{'status':<10}{'public':<10}{'private':<10}message"]
     for s in d["submissions"]:
+        why = f"  [{s['error'].splitlines()[0][:80]}]" if s["outcome"] in ("failed", "replaced") and s["error"] else ""
         lines.append(
-            f"{show(parse_iso(s['date_utc']), tz):<22}{s['status']:<10}{_score(s['public_score']):<10}"
-            f"{_score(s['private_score']):<10}{s['description']}"
+            f"{show(parse_iso(s['date_utc']), tz):<22}{s['outcome']:<10}{_score(s['public_score']):<10}"
+            f"{_score(s['private_score']):<10}{s['description']}{why}"
         )
     lines.append(f"({len(d['submissions'])} of {d['total']} shown)")
+    if d["best"]:
+        b = d["best"]
+        lines.append(
+            f"Best public score: {_score(b['public_score'])} ({b['description']}, "
+            f"{show(parse_iso(b['date_utc']), tz)}); {DIRECTION_LABELS[d['direction']]}"
+        )
     if d["synced"]:
         lines.append(f"Recorded {d['new_events']} new scored submission(s).")
         for r in d["reconciled"]:
@@ -56,11 +69,15 @@ def subs(d: dict, tz: str) -> str:
 
 
 def lb_snap(d: dict, tz: str) -> str:
+    if not d["rows_saved"]:
+        return d["note"]
     if not d["new_snapshot"]:
         return "A snapshot for this minute already exists; nothing new saved."
     out = f"Saved leaderboard snapshot ({d['rows_saved']} rows). Top score {_score(d['top_score'])}."
     if d["your_rank"]:
         out += f" You: rank {d['your_rank']}, score {_score(d['your_score'])}."
+    if d["benchmark_rows_skipped"]:
+        out += f"\nSkipped {d['benchmark_rows_skipped']} host benchmark row(s) (named like a file); they are not teams."
     if d["note"]:
         out += "\n" + d["note"]
     return out
@@ -93,6 +110,8 @@ def submit(d: dict, tz: str) -> str:
         f"  slots today: {d['used_today']} of {d['daily_limit']} used, reserve {d['reserve']}, "
         f"{d['slots_left_after']} left after this one"
     )
+    if d.get("late_note"):
+        head += f"\n  {d['late_note']}"
     for n in d["check"]["notes"]:
         head += f"\n  note: {n}"
     r = d["result"]
@@ -115,6 +134,8 @@ def fill(d: dict, tz: str) -> str:
         f"ck fill: {mode}. Slots usable now: {d['slots_usable_now']} "
         f"({d['used_today']} of {d['daily_limit']} used, reserve {d['reserve']})"
     ]
+    if d.get("late_note"):
+        lines.append("  " + d["late_note"])
     for e in d["entries"]:
         what = {
             "send": "would send" if d["dry_run"] else (e.get("result") or "send"),
