@@ -299,7 +299,7 @@ def recap(d: dict, tz: str) -> str:
         lines.append(f"Rank: {d['rank']}{move} (leaderboard of {show(parse_iso(d['rank_taken_utc']), tz)})")
     same: dict[str, list[dict]] = {}  # deadlines at the same moment share a line
     for dl in d["deadlines"]:
-        same.setdefault(dl["utc"], []).append(dl)
+        same.setdefault(dl["utc"][:16], []).append(dl)
     for group in same.values():
         names = " and ".join(dl["name"] for dl in group).capitalize()
         when = f"{show(parse_iso(group[0]['utc']), tz)}, in {countdown(group[0]['seconds_left'])}"
