@@ -21,11 +21,13 @@ Read [SAFETY.md](SAFETY.md) for the plain-language version. In short:
 
 - It only talks to Kaggle's official API, through the official `kaggle` package.
 - It never reads, stores or sends your API token. The `kaggle` package handles login.
-- No telemetry and no other network calls. (A test checks that only one file can reach the network.)
+- No telemetry and no other network calls. (Tests check that only one file can reach the network, and that running
+  every command never opens a Kaggle credentials file.)
 - Guards are always on: the daily limit is re-checked live right before every submit, nothing is submitted twice, the
-  file is checked against the competition's sample submission, and every submit is logged in `.ck/state.db`.
+  file is checked against the competition's sample submission and must be inside your project folder, only one ck can
+  submit at a time, and every submit is logged in `.ck/state.db`.
 - You stay in control: `reserve = N` keeps N slots free for you; `allow_submit = false` makes ck read-only.
-- It is small and readable: about 2,000 lines of Python, standard library plus `kaggle`.
+- It is small and readable: about 2,200 lines of Python, standard library plus the `kaggle` and `mcp` packages (`pip install compkeeper` includes the MCP server).
 - Releases are built by GitHub Actions and published with PyPI Trusted Publishing and build provenance.
 
 ## 60-second quickstart
@@ -68,28 +70,51 @@ with what to do next. ck never asks questions, so it is safe in scripts and agen
 
 ### The fill queue
 
-`ck fill` reads `fill_queue.txt` (set another name with `fill_queue` in `ck.toml`). One entry per line:
+`ck fill` reads `fill_queue.txt` in your project folder (set another name with `fill_queue` in `ck.toml`). One entry per
+line:
 
 ```text
-# comments and blank lines are ignored
-preds/baseline.csv | baseline        # a file: "path | message"
--k alice/my-notebook -v 3 | try 3    # a code competition: notebook and version
-once preds/special.csv | special     # "once": used at most one time, ever
+# a comment: only a line that STARTS with # is a comment
+preds/baseline.csv | baseline
+-k alice/my-notebook -v 3 | try 3
+daily preds/latest.csv | refreshed every day
 ```
 
-Normal lines are used at most once per UTC day, in order, until the free slots run out. File paths cannot contain
-spaces. `ck fill` without `--yes` only prints the plan. To run it every day, see [docs/scheduling.md](docs/scheduling.md).
+- `file | message` submits a file. `-k owner/notebook -v N | message` submits a notebook version (code competitions;
+  add `-f output.csv` if the notebook writes a different file than `submission.csv`).
+- ck remembers **what** was sent (the file's contents, or the notebook and version), not the file name. A normal line
+  sends the same content at most once, ever. Put `daily ` in front to allow the same content again every UTC day.
+  (`once ` is accepted too and means the same as a normal line.) The same content sent with `ck submit` counts as sent.
+- Lines are used in order until the free slots run out. Paths are relative to the project folder, never to where you
+  run ck, and cannot point outside it. File names cannot contain spaces. A `#` inside a message is just text.
+- `ck fill` without `--yes` only prints the plan. To run it every day, see [docs/scheduling.md](docs/scheduling.md).
 
 ### The pre-submit file check
 
-For file competitions ck downloads `sample_submission.csv` once (read-only) and caches it in `.ck/`. A CSV must have the
-same column names and row count, or ck refuses and tells you why. Parquet sample files are not checked in v0.1. Code
-competitions skip the check.
+Before any file is sent, ck checks (and `ck check FILE` runs only the check):
+
+- the file exists, is not empty, and is inside the project folder (people can pass `--allow-outside` to `ck submit` or
+  `ck check`; agents and queue lines never can). Kaggle credential files (`kaggle.json`, `access_token`, anything in
+  `~/.kaggle`) are always refused;
+- the file type matches the competition's sample submission (`.csv`, `.zip`, `.gz` or `.parquet` if it has no sample);
+- for CSV samples: the same column names (any order, upper/lower case ignored) and the same number of rows;
+- a code competition takes a notebook (`-k`, `-v`), not a file.
+
+ck downloads `sample_submission.csv` once (read-only) and caches it in `.ck/`; use `ck check FILE --refresh` if the host
+changed it. Parquet sample files are only checked for file type in v0.1.
+
+### Interrupted submits
+
+If ck is stopped, or Kaggle does not answer, while sending, ck cannot be sure whether Kaggle accepted the file. It
+never guesses: the submit stays "pending", and the next `ck submit`, `ck fill` or `ck subs --sync` looks for it in your
+Kaggle submissions list (same message, within 5 minutes of the clock). If it is there, it counts as sent. If Kaggle
+still does not list it after 30 minutes, ck lets you retry. `ck submit --again` retries immediately. Only a clear
+refusal from Kaggle (for example a 4xx error) makes ck retry right away.
 
 ## Use with Claude Code / Codex / Cursor
 
 ```bash
-pip install "compkeeper[mcp]"
+pip install compkeeper
 cd my-comp && ck init titanic
 ```
 
@@ -137,7 +162,7 @@ erase it. All times are stored in UTC.
 ## Development
 
 ```bash
-pip install -e ".[mcp]" pytest ruff
+pip install -e . pytest ruff
 pytest && ruff check .
 ```
 

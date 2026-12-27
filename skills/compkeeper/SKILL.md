@@ -17,7 +17,7 @@ never sends the same thing twice, checks the file first, and logs every submit. 
 ## Setup (once per competition)
 
 ```bash
-pip install compkeeper          # or "compkeeper[mcp]" for the MCP server
+pip install compkeeper          # includes the MCP server
 kaggle auth login               # ck uses the official kaggle login
 ck init <competition-name>      # name from the competition URL; must be joined
 ```
@@ -31,7 +31,8 @@ ck init <competition-name>      # name from the competition URL; must be joined
 4. `ck subs --sync --json`: see scores; records each new score once.
 5. `ck lb snap` daily, then `ck lb history --top 10 --json`: rank, score and gap to #1 / #10 over time.
 6. `ck fill` shows what the queue file would send today; `ck fill --yes` sends it. Queue format: one line per
-   submission, `file.csv | message` or `-k owner/notebook -v 3 | message`; `once ` prefix = at most once; `#` comments.
+   submission, `file.csv | message` or `-k owner/notebook -v 3 | message`. The same content is sent once, ever; a
+   `daily ` prefix lets it go out again each UTC day; lines starting with `#` are comments.
 7. `ck log --json`: audit who sent what and when.
 
 ## MCP tools (`ck mcp`)
@@ -44,5 +45,8 @@ ck init <competition-name>      # name from the competition URL; must be joined
 - Every JSON result has `"schema": "ck/1"` and `"ok"`. On errors read `error.fix` and do it; do not work around a refusal.
 - Exit codes: 0 ok, 2 usage, 3 not logged in / not joined, 4 limit or reserve reached, 5 Kaggle error.
 - Do not change `reserve` or `allow_submit` in `ck.toml` yourself: they are the human's controls.
-- If `ck` says an earlier run was interrupted, run `ck subs --sync` first; use `--again` only if the submission is
-  really missing from Kaggle.
+- Files must be inside the project folder and match the competition's sample file type; Kaggle credential files are
+  always refused. You cannot override this (`--allow-outside` is for people only).
+- If `ck` says an earlier run was interrupted, run `ck subs --sync` first: it matches the submit against Kaggle's
+  list. Use `--again` only if the submission is really missing from Kaggle.
+- `ck check FILE --refresh` downloads the competition's sample file again if the host changed it.
