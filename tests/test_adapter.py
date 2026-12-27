@@ -11,12 +11,10 @@ FAKE_INIT = """
 print("Authentication required to call the Kaggle API.\\n\\nkaggle's long help text")
 """
 FAKE_API = """
-import sys
-
 class KaggleApi:
     def authenticate(self):
         print({said!r})
-        sys.exit(1)
+        exit(1)  # the real package uses the builtin exit(), which also closes sys.stdin
 """
 
 
@@ -93,3 +91,15 @@ def test_kaggle_api_mismatch_is_not_retried_and_says_how_to_fix():
         KaggleAdapter(min_interval=0)._call(broken)
     assert len(calls) == 1 and "pip install -U compkeeper" in e.value.fix
     assert not e.value.definite  # for a submit, ck still checks Kaggle before any retry
+
+
+def test_kaggle_exit_without_login_does_not_close_stdin(fake_kaggle, monkeypatch):
+    """`ck mcp` reads the protocol from stdin; kaggle's exit() used to close it and hang the server."""
+    import io
+
+    stdin = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", stdin)
+    fake_kaggle("Authentication required to call the Kaggle API.")
+    with pytest.raises(AuthError):
+        KaggleAdapter()._client()
+    assert sys.stdin is stdin and not stdin.closed

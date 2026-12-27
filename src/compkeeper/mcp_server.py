@@ -28,7 +28,10 @@ def _server_class():
 
         return FastMCP
     except ImportError as e:
-        raise UsageError("The MCP server needs the 'mcp' package.", "Run: pip install -U compkeeper") from e
+        raise UsageError(
+            f"The MCP server needs the 'mcp' package, and it could not be loaded ({e}).",
+            'Run: pip install -U compkeeper "mcp>=1.22". The other ck commands work without it.',
+        ) from e
 
 
 def build_tools(root: Path, adapter=None) -> dict:

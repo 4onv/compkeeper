@@ -151,6 +151,20 @@ def rank_rows(rows: list[tuple[str, float | None]]) -> list[LbRow]:
     return out
 
 
+@contextlib.contextmanager
+def _kaggle_streams(out):
+    """Run kaggle code with stand-in streams. kaggle prints to stdout, and without a login it calls exit(),
+    which also closes sys.stdin. In `ck mcp` both streams carry the protocol, and `--json` owns stdout.
+    A stand-in stdin also means a kaggle prompt can never wait for an answer."""
+    saved = sys.stdin
+    sys.stdin = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            yield
+    finally:
+        sys.stdin = saved
+
+
 class KaggleAdapter:
     """Real adapter. Imports `kaggle` lazily so the rest works without it."""
 
@@ -165,7 +179,7 @@ class KaggleAdapter:
         if self._api is None:
             _check_kaggle_version()
             try:
-                with contextlib.redirect_stdout(io.StringIO()):  # importing kaggle logs in and may print help
+                with _kaggle_streams(io.StringIO()):  # importing kaggle logs in, and may print and exit()
                     from kaggle.api.kaggle_api_extended import KaggleApi
             except ImportError as e:
                 raise UsageError(
@@ -173,9 +187,9 @@ class KaggleAdapter:
                     f'Run: pip install "kaggle>={MIN_KAGGLE_VERSION},<3"',
                 ) from e
             api = KaggleApi()
-            said = io.StringIO()  # kaggle prints to stdout; stdout must stay clean for --json and MCP
+            said = io.StringIO()
             try:
-                with contextlib.redirect_stdout(said):
+                with _kaggle_streams(said):
                     api.authenticate()
             except BaseException as e:  # kaggle calls sys.exit when it has no credentials
                 if isinstance(e, KeyboardInterrupt):
@@ -198,7 +212,7 @@ class KaggleAdapter:
             if wait > 0:
                 time.sleep(wait)
             try:
-                with contextlib.redirect_stdout(sys.stderr):  # kaggle prints; keep stdout clean (MCP)
+                with _kaggle_streams(sys.stderr):  # kaggle's messages go to stderr
                     return func(*args, **kwargs)
             except (KeyboardInterrupt, SystemExit):
                 raise

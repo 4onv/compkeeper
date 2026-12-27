@@ -77,9 +77,13 @@ class Mcp:
         self.p.stdin.write(json.dumps(msg) + "\n")
         self.p.stdin.flush()
         while not notify:
-            line = self.lines.get(timeout=120)
+            try:
+                line = self.lines.get(timeout=120)
+            except queue.Empty:
+                line = None
             if line is None:
-                fail(f"mcp {method}", "server closed stdout. stderr:\n" + self.stderr())
+                self.p.kill()
+                fail(f"mcp {method}", "no answer from the server. Its stderr:\n" + self.stderr())
             try:
                 reply = json.loads(line)
             except ValueError:
@@ -134,7 +138,7 @@ def mcp_session(ck: list[str], args: list[str], cwd: Path, env: dict) -> dict:
 
 
 def main(ck: list[str]) -> None:
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         base = Path(tmp)
         home, empty, proj = base / "home", base / "empty", base / "proj"
         for d in (home, empty, proj):
