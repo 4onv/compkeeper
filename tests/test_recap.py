@@ -44,7 +44,9 @@ def test_deadlines_count_down_and_ended_competitions_say_so(env):
     env.fake.deadline = env.clock["t"] + timedelta(days=9, hours=5)
     env.fake.merger_deadline = env.clock["t"] + timedelta(days=2, hours=1)
     text = render.recap(core.recap(env.ctx, snap=False), "UTC")
-    assert "Team merger deadline" in text and "in 2d 01h" in text and "Final deadline" in text and "in 9d 05h" in text
+    assert (
+        "Team merger deadline: " in text and "in 2d 01h" in text and "Final deadline: " in text and "in 9d 05h" in text
+    )
     env.fake.deadline = datetime(2026, 1, 1, tzinfo=UTC)
     env.fake.merger_deadline = None
     env.open()  # a new command reads the competition again

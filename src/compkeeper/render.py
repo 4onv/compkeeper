@@ -266,12 +266,14 @@ def watch(d: dict, tz: str) -> str:
 
 def recap(d: dict, tz: str) -> str:
     """`ck recap`: the day on one screen."""
-    since = "the last 24 hours" if d["first_recap"] else f"your last recap ({show(parse_iso(d['since_utc']), tz)})"
+    since = (
+        "in the last 24 hours" if d["first_recap"] else f"since your last recap ({show(parse_iso(d['since_utc']), tz)})"
+    )
     lines = [
         f"{d['competition']}: recap {show(parse_iso(d['taken_utc']), tz)}",
         f"Slots today: {d['used_today']} of {d['daily_limit']} used, {d['slots_usable_now']} usable now"
         f" (reserve {d['reserve']}); reset in {human_delta(d['seconds_to_reset'])}",
-        f"New results since {since}: {len(d['new_results']) or 'none'}",
+        f"New results {since}: {len(d['new_results']) or 'none'}",
     ]
     for s in d["new_results"]:
         if s["outcome"] == "scored":
@@ -286,7 +288,7 @@ def recap(d: dict, tz: str) -> str:
         lines.append(
             f"Best so far: {_score(b['public_score'])} ({b['description']}); {DIRECTION_LABELS[d['direction']]}"
         )
-    elif d["direction"] == "unknown":
+    elif d["direction"] == "unknown" and d["kind"] != "no_leaderboard":
         lines.append("Best so far: unknown, because ck can't tell if higher or lower is better (see ck profile).")
     if d["rank"] is not None:
         move = ""
@@ -295,8 +297,13 @@ def recap(d: dict, tz: str) -> str:
         elif d["rank_change"] == 0:
             move = ", no change"
         lines.append(f"Rank: {d['rank']}{move} (leaderboard of {show(parse_iso(d['rank_taken_utc']), tz)})")
+    same: dict[str, list[dict]] = {}  # deadlines at the same moment share a line
     for dl in d["deadlines"]:
-        lines.append(f"{dl['name']} deadline: {show(parse_iso(dl['utc']), tz)}, in {countdown(dl['seconds_left'])}")
+        same.setdefault(dl["utc"], []).append(dl)
+    for group in same.values():
+        names = " and ".join(dl["name"] for dl in group).capitalize()
+        when = f"{show(parse_iso(group[0]['utc']), tz)}, in {countdown(group[0]['seconds_left'])}"
+        lines.append(f"{names} deadline{'s' if len(group) > 1 else ''}: {when}")
     lines += d["notes"]
     return "\n".join(lines)
 

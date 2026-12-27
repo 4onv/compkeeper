@@ -258,3 +258,56 @@ def test_real_adapter_pages_through_the_data_file_list_and_reads_pages():
     adapter._api = SimpleNamespace(competition_list_files=list_files, competition_list_pages=list_pages)
     assert adapter.data_files("c") == ["sample_submission.csv", "a.csv", "b.csv"]
     assert adapter.pages("c") == {"Evaluation": "Lower is better ."}
+
+
+SLUGS = sorted(p.stem for p in (FIXTURES / "profiles").glob("*.json"))
+
+
+@pytest.mark.parametrize("slug", SLUGS)
+def test_every_read_command_works_on_every_fixture_competition(tmp_path, slug):
+    """status, subs, lb snap/history, watch, recap and picks give an answer (or a clear fix) for every kind."""
+    ctx, _ = fixture_env(tmp_path, slug)
+    texts = [
+        render.status(core.status(ctx), "UTC"),
+        render.subs(core.subs(ctx, sync=True), "UTC"),
+        render.lb_snap(core.lb_snap(ctx), "UTC"),
+        render.lb_history(core.lb_history(ctx), "UTC"),
+        render.watch(core.watch(ctx, once=True), "UTC"),
+        render.recap(core.recap(ctx), "UTC"),
+    ]
+    try:
+        texts.append(render.picks(core.picks(ctx), "UTC"))
+    except UsageError as e:  # only when the score direction is unknown, and the fix says how to set it
+        assert "[profile]" in e.fix
+    assert all(isinstance(t, str) and t for t in texts)
+
+
+def test_real_adapter_maps_kaggles_competition_fields():
+    comp = SimpleNamespace(
+        title="Some Challenge",
+        deadline=datetime(2027, 3, 1, 23, 59),
+        max_daily_submissions=3,
+        user_has_entered=True,
+        is_kernels_submissions_only=True,
+        submissions_disabled=False,
+        merger_deadline=datetime(2027, 2, 22, 23, 59),
+        new_entrant_deadline=None,
+        evaluation_metric="Mean Absolute Error",
+        max_team_size=5,
+        tags=[SimpleNamespace(name="tabular"), None],
+    )
+    client = SimpleNamespace(
+        competitions=SimpleNamespace(competition_api_client=SimpleNamespace(get_competition=lambda r: comp))
+    )
+    adapter = KaggleAdapter(min_interval=0)
+    adapter._sdk = lambda fn: fn(client)
+    info = adapter.comp_info("some-challenge")
+    assert (info.title, info.max_daily, info.joined, info.code_only, info.team_size) == (
+        "Some Challenge",
+        3,
+        True,
+        True,
+        5,
+    )
+    assert info.deadline.tzinfo is not None and info.entry_deadline is None and info.tags == ["tabular"]
+    assert info.metric == "Mean Absolute Error"

@@ -522,6 +522,7 @@ def recap(ctx: Context, snap: bool = True) -> dict:
         "seconds_to_reset": int((reset - now).total_seconds()),
         "pending": len(pending),
         "new_results": [_sub_dict(s) for s in new],
+        "kind": prof.kind,
         "direction": prof.direction,
         "score_kind": prof.score_kind,
         "best": _sub_dict(best) if best else None,
@@ -638,6 +639,8 @@ def picks(ctx: Context) -> dict:
                 chosen.append(r)
 
     selected = set(ctx.adapter.selected(slug))
+    info = ctx.info()
+    ended = bool(info.deadline and info.deadline < ctx.now())
     out_groups = []
     for r in rows:
         refs = [s.ref for s in groups[r["content"]]]
@@ -675,6 +678,7 @@ def picks(ctx: Context) -> dict:
             f"Open {url}, find each suggested submission by its description and date, and turn on "
             "'Use for Final Score' for it (turn it off for any others). Kaggle has no API for this."
         ),
+        "ended": ended,
         "note": None
         if band
         else "No submission was scored more than once, so ck can't measure score noise; small gaps may be luck.",
