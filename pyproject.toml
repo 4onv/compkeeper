@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "compkeeper"
+version = "0.1.0"
+description = "Let your AI agent run your Kaggle competition without burning your submissions: guarded submits, leaderboard history, MCP server."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "James Liebel" }]
+keywords = ["kaggle", "mcp", "agents", "leaderboard", "submissions", "cli"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = ["kaggle>=2.2.6"]
+
+[project.optional-dependencies]
+mcp = ["mcp>=1.2"]
+
+[project.urls]
+Homepage = "https://github.com/James-Liebel/compkeeper"
+Issues = "https://github.com/James-Liebel/compkeeper/issues"
+Changelog = "https://github.com/James-Liebel/compkeeper/blob/main/CHANGELOG.md"
+
+[project.scripts]
+ck = "compkeeper.cli:main"
+compkeeper = "compkeeper.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/compkeeper"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

@@ -1,0 +1,59 @@
+# Copyright 2026 James Liebel
+# Licensed under the Apache License, Version 2.0. See LICENSE.
+"""All times are stored in UTC. Display conversion lives here."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def iso(dt: datetime) -> str:
+    """UTC ISO string with a trailing Z, seconds precision."""
+    return as_utc(dt).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def as_utc(dt: datetime) -> datetime:
+    """Treat naive datetimes as UTC (the Kaggle SDK returns naive UTC)."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def parse_iso(text: str) -> datetime:
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+
+
+def utc_day(dt: datetime) -> str:
+    return as_utc(dt).strftime("%Y-%m-%d")
+
+
+def next_reset(dt: datetime) -> datetime:
+    """The next 00:00 UTC, when the daily submission count resets."""
+    d = as_utc(dt)
+    return d.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+
+
+def show(dt: datetime, tz_name: str = "UTC") -> str:
+    """Format for people. Falls back to UTC if the zone name is unknown."""
+    d = as_utc(dt)
+    label = "UTC"
+    if tz_name and tz_name.upper() != "UTC":
+        try:
+            from zoneinfo import ZoneInfo
+
+            d = d.astimezone(ZoneInfo(tz_name))
+            label = tz_name
+        except Exception:
+            label = "UTC"
+    return d.strftime("%Y-%m-%d %H:%M ") + label
+
+
+def human_delta(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    h, rem = divmod(seconds, 3600)
+    m = rem // 60
+    return f"{h}h {m:02d}m"
