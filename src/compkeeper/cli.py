@@ -76,6 +76,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--once", action="store_true", help="check one time and exit (for cron jobs and agents)")
     sp.add_argument("--interval", type=int, help="seconds between checks (default 120, 300 for notebooks; min 60)")
     sp.add_argument("--quiet", action="store_true", help="no desktop or webhook message this time, only the terminal")
+    sp = add("recap", "The day on one screen: slots, new results, best so far, rank change, deadlines")
+    sp.add_argument("--no-snap", action="store_true", help="don't read the leaderboard; use the last saved one")
     sp = add("subs", "List your submissions and scores")
     sp.add_argument("--sync", action="store_true", help="also record newly scored submissions in the history")
     sp.add_argument("-n", type=int, default=20, help="how many to show (default 20)")
@@ -136,6 +138,7 @@ COMMANDS = {
     "status": (lambda ctx, a: core.status(ctx), render.status),
     "profile": (lambda ctx, a: core.profile(ctx, a.refresh), render.profile),
     "watch": (_watch, render.watch),
+    "recap": (lambda ctx, a: core.recap(ctx, not a.no_snap), render.recap),
     "subs": (lambda ctx, a: core.subs(ctx, a.sync, a.n), render.subs),
     "lb snap": (lambda ctx, a: core.lb_snap(ctx, a.depth), render.lb_snap),
     "lb history": (lambda ctx, a: core.lb_history(ctx, a.top), render.lb_history),

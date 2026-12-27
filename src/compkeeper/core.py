@@ -440,6 +440,99 @@ def watch(
 
 
 # ---------------------------------------------------------------------------
+# recap: one screen for the day
+# ---------------------------------------------------------------------------
+def _last_recap(ctx: Context) -> dict | None:
+    row = ctx.store.db.execute(
+        "SELECT ts_utc, data FROM events WHERE kind='recap' AND competition=? ORDER BY id DESC LIMIT 1",
+        (ctx.cfg.competition,),
+    ).fetchone()
+    return {"ts_utc": row["ts_utc"], **json.loads(row["data"])} if row else None
+
+
+def _rank_at(ctx: Context, before_iso: str | None) -> dict | None:
+    """Your rank in the newest saved snapshot (taken before `before_iso` if given)."""
+    sql = "SELECT taken_utc, your_rank, your_score FROM lb_snapshot WHERE competition=? AND your_rank IS NOT NULL"
+    args: tuple = (ctx.cfg.competition,)
+    if before_iso:
+        sql, args = sql + " AND taken_utc <= ?", (*args, before_iso)
+    row = ctx.store.db.execute(sql + " ORDER BY taken_utc DESC, id DESC LIMIT 1", args).fetchone()
+    return dict(row) if row else None
+
+
+def recap(ctx: Context, snap: bool = True) -> dict:
+    """The day on one screen: slots, new results since the last recap, best so far, rank change, deadlines.
+
+    Reads Kaggle. Writes only .ck/ (a leaderboard snapshot unless snap=False, and a note of this recap)."""
+    now = ctx.now()
+    prof = ctx.profile()
+    last = _last_recap(ctx)
+    since = parse_iso(last["ts_utc"]) if last else now - timedelta(days=1)
+    was_pending = set(last.get("pending_refs", [])) if last else set()
+
+    lim = ctx.adapter.limits(ctx.cfg.competition)
+    items = ctx.adapter.submissions(ctx.cfg.competition, all_pages=True)
+    _record_scores(ctx, items)
+    new = [
+        s
+        for s in sorted(items, key=lambda x: x.date)
+        if outcome(s) != "pending" and (s.ref in was_pending or s.date > since)
+    ]
+    best = best_of(items, prof.direction)
+
+    notes = []
+    if snap and prof.kind != "no_leaderboard":
+        try:
+            lb_snap(ctx)
+        except CkError as e:
+            notes.append(f"The leaderboard could not be read ({e.message}); the rank is from the last saved one.")
+    rank_now, rank_then = _rank_at(ctx, None), _rank_at(ctx, iso(since))
+    change = None
+    if rank_now and rank_then and rank_now["taken_utc"] != rank_then["taken_utc"]:
+        change = rank_then["your_rank"] - rank_now["your_rank"]  # positive = you moved up
+
+    info = ctx.info()  # deadlines read fresh: hosts do move them
+    deadlines = []
+    for label, when in (
+        ("Entry", info.entry_deadline),
+        ("Team merger", info.merger_deadline),
+        ("Final", info.deadline),
+    ):
+        if when and when > now:
+            deadlines.append({"name": label, "utc": iso(when), "seconds_left": int((when - now).total_seconds())})
+    if info.deadline and info.deadline <= now:
+        notes.append(
+            "The competition has ended."
+            + (" Late submissions are still scored, but not ranked." if prof.late_submissions else "")
+        )
+
+    reset = next_reset(now)
+    pending = [s for s in items if outcome(s) == "pending"]
+    ctx.store.add_event(iso(now), "recap", ctx.cfg.competition, {"pending_refs": [s.ref for s in pending]})
+    return {
+        "competition": ctx.cfg.competition,
+        "taken_utc": iso(now),
+        "since_utc": iso(since),
+        "first_recap": last is None,
+        "used_today": lim.used_today,
+        "daily_limit": lim.limit,
+        "reserve": ctx.cfg.reserve,
+        "slots_usable_now": max(0, min(lim.limit - lim.used_today - ctx.cfg.reserve, lim.remaining_now)),
+        "seconds_to_reset": int((reset - now).total_seconds()),
+        "pending": len(pending),
+        "new_results": [_sub_dict(s) for s in new],
+        "direction": prof.direction,
+        "score_kind": prof.score_kind,
+        "best": _sub_dict(best) if best else None,
+        "rank": rank_now["your_rank"] if rank_now else None,
+        "rank_change": change,
+        "rank_taken_utc": rank_now["taken_utc"] if rank_now else None,
+        "deadlines": deadlines,
+        "notes": notes,
+    }
+
+
+# ---------------------------------------------------------------------------
 # leaderboard snapshots and history
 # ---------------------------------------------------------------------------
 def _my_team(ctx: Context) -> str:

@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from .timeutil import human_delta, parse_iso, show
+from .timeutil import countdown, human_delta, parse_iso, show
 
 
 def _score(x) -> str:
@@ -262,3 +262,40 @@ def watch(d: dict, tz: str) -> str:
     if not found and d["checks"] == 1 and d["pending"] == 0 and not d["first_check"]:
         tail = " No new results since the last check."
     return head + tail
+
+
+def recap(d: dict, tz: str) -> str:
+    """`ck recap`: the day on one screen."""
+    since = "the last 24 hours" if d["first_recap"] else f"your last recap ({show(parse_iso(d['since_utc']), tz)})"
+    lines = [
+        f"{d['competition']}: recap {show(parse_iso(d['taken_utc']), tz)}",
+        f"Slots today: {d['used_today']} of {d['daily_limit']} used, {d['slots_usable_now']} usable now"
+        f" (reserve {d['reserve']}); reset in {human_delta(d['seconds_to_reset'])}",
+        f"New results since {since}: {len(d['new_results']) or 'none'}",
+    ]
+    for s in d["new_results"]:
+        if s["outcome"] == "scored":
+            what = f"{_score(s['public_score'])}"
+        else:
+            what = s["outcome"] + (f" ({s['error'].splitlines()[0][:60]})" if s["error"] else "")
+        lines.append(f"  {show(parse_iso(s['date_utc']), tz):<22}{what:<14}{s['description']}")
+    if d["pending"]:
+        lines.append(f"Still scoring: {d['pending']}   (ck watch waits for them)")
+    if d["best"]:
+        b = d["best"]
+        lines.append(
+            f"Best so far: {_score(b['public_score'])} ({b['description']}); {DIRECTION_LABELS[d['direction']]}"
+        )
+    elif d["direction"] == "unknown":
+        lines.append("Best so far: unknown, because ck can't tell if higher or lower is better (see ck profile).")
+    if d["rank"] is not None:
+        move = ""
+        if d["rank_change"]:
+            move = f", up {d['rank_change']}" if d["rank_change"] > 0 else f", down {-d['rank_change']}"
+        elif d["rank_change"] == 0:
+            move = ", no change"
+        lines.append(f"Rank: {d['rank']}{move} (leaderboard of {show(parse_iso(d['rank_taken_utc']), tz)})")
+    for dl in d["deadlines"]:
+        lines.append(f"{dl['name']} deadline: {show(parse_iso(dl['utc']), tz)}, in {countdown(dl['seconds_left'])}")
+    lines += d["notes"]
+    return "\n".join(lines)
