@@ -165,3 +165,36 @@ def read_parquet_shape(path: Path) -> Sample | None:
         names.append(schema[i][4].decode("utf-8", "replace"))
         i = skip(i)
     return Sample(names, int(meta.get(3) or 0), ".parquet")
+
+
+COMPARE_MAX_BYTES = 100 * 1024 * 1024  # bigger files are not compared (too slow to be worth it)
+
+
+def disagreement(a: Path, b: Path) -> float | None:
+    """How different two prediction CSVs are, from 0 (the same) up. None when they can't be compared.
+
+    Rows are matched by order and the first column (the id) is skipped. For each other column: the mean absolute
+    difference for numbers, the share of cells that differ for anything else. The result is the mean over columns.
+    """
+    try:
+        if a.suffix.lower() != ".csv" or b.suffix.lower() != ".csv":
+            return None
+        if max(a.stat().st_size, b.stat().st_size) > COMPARE_MAX_BYTES:
+            return None
+        with open(a, newline="", encoding="utf-8-sig") as fa, open(b, newline="", encoding="utf-8-sig") as fb:
+            ra, rb = csv.reader(fa), csv.reader(fb)
+            head_a, head_b = next(ra, None), next(rb, None)
+            if not head_a or head_a != head_b or len(head_a) < 2:
+                return None
+            totals = [0.0] * (len(head_a) - 1)
+            n = 0
+            for row_a, row_b in zip(ra, rb, strict=True):
+                for i, (x, y) in enumerate(zip(row_a[1:], row_b[1:], strict=True)):
+                    try:
+                        totals[i] += abs(float(x) - float(y))
+                    except ValueError:
+                        totals[i] += x != y
+                n += 1
+        return sum(totals) / len(totals) / n if n else None
+    except (OSError, ValueError, UnicodeDecodeError, csv.Error):
+        return None  # missing, unreadable, or a different number of rows or columns

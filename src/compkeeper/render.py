@@ -299,3 +299,31 @@ def recap(d: dict, tz: str) -> str:
         lines.append(f"{dl['name']} deadline: {show(parse_iso(dl['utc']), tz)}, in {countdown(dl['seconds_left'])}")
     lines += d["notes"]
     return "\n".join(lines)
+
+
+def picks(d: dict, tz: str) -> str:
+    """`ck picks`: what to choose for the final score, and how."""
+    if not d["suggested"]:
+        return d["note"]
+    lines = [
+        f"Final picks for {d['competition']}: Kaggle lets you choose {d['picks_allowed']}. "
+        f"Scores: {DIRECTION_LABELS[d['direction']]}."
+    ]
+    for i, s in enumerate(d["suggested"], 1):
+        reads = f"mean of {s['reads']} reads, spread {_score(s['spread'])}" if s["reads"] > 1 else "1 read"
+        mark = "  (already selected)" if s["selected_now"] else ""
+        lines.append(
+            f"{i}. '{s['description']}' {show(parse_iso(s['date_utc']), tz)}: {_score(s['mean'])} ({reads}){mark}"
+        )
+        lines.append(f"   why: {s['why']}")
+    if d["noise_band"]:
+        lines.append(
+            f"Score noise seen in repeat reads: up to {_score(d['noise_band'])}. Gaps smaller than that may be luck."
+        )
+    if d["note"]:
+        lines.append(d["note"])
+    if d["already_selected"]:
+        lines.append("These are already your selected submissions. Nothing to do.")
+    else:
+        lines.append(d["how_to_select"])
+    return "\n".join(lines)

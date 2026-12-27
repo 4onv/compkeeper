@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -23,7 +24,7 @@ from . import queue as queue_mod
 from .adapter import Adapter, CompInfo, Sample, Submission, rank_rows
 from .config import Config
 from .errors import ApiError, AuthError, CkError, LimitError, UsageError
-from .fileshape import read_shape
+from .fileshape import disagreement, read_shape
 from .lock import file_lock
 from .profile import Profile
 from .store import Store
@@ -529,6 +530,154 @@ def recap(ctx: Context, snap: bool = True) -> dict:
         "rank_taken_utc": rank_now["taken_utc"] if rank_now else None,
         "deadlines": deadlines,
         "notes": notes,
+    }
+
+
+# ---------------------------------------------------------------------------
+# picks: which submissions to choose for the final score
+# ---------------------------------------------------------------------------
+NEAR_BEST_WITHOUT_REPEATS = 5  # with no repeat reads to measure noise, the hedge comes from the next 5 groups
+
+
+def _content_of(key: str) -> str:
+    """The idempotency key without the parts that mark a repeat (--again, a daily queue line's date)."""
+    key = re.sub(r":again-[0-9a-f]{8}$", "", key)
+    return re.sub(r":\d{4}-\d{2}-\d{2}$", "", key)
+
+
+def _local_file(ctx: Context, key: str, target: str | None) -> Path | None:
+    """The file that was sent, if it is still on disk unchanged (its hash is in the key)."""
+    m = re.search(r":file:([0-9a-f]{16})", key)
+    if not m or not target or target.startswith("notebook "):
+        return None
+    path = Path(target) if Path(target).is_absolute() else ctx.cfg.root / target
+    try:
+        return path if path.is_file() and _file_hash(path) == m.group(1) else None
+    except OSError:
+        return None
+
+
+def picks(ctx: Context) -> dict:
+    """Suggest the final picks: the best by the mean of repeat reads, plus a hedge that disagrees with it.
+
+    Read-only. Kaggle has no API to choose final submissions, so this says exactly what to click."""
+    prof = ctx.profile()
+    slug = ctx.cfg.competition
+    base = {"competition": slug, "picks_allowed": prof.picks, "direction": prof.direction}
+    url = f"https://www.kaggle.com/competitions/{slug}/submissions"
+    if prof.picks == 0:
+        return {**base, "suggested": [], "groups": [], "note": "This competition has no final selection to make."}
+    if prof.direction == "unknown":
+        raise UsageError(
+            "ck can't suggest picks because it doesn't know if higher or lower scores are better.",
+            'Add direction = "higher" (or "lower") to the [profile] table of ck.toml. See: ck profile',
+        )
+    items = [
+        s
+        for s in ctx.adapter.submissions(slug, all_pages=True)
+        if outcome(s) == "scored" and s.public_score is not None
+    ]
+    if not items:
+        return {**base, "suggested": [], "groups": [], "note": "No scored submissions yet."}
+
+    keys = {
+        r["ref"]: (r["key"], r["target"])
+        for r in ctx.store.db.execute(
+            "SELECT ref, key, target FROM submit_keys WHERE competition=? AND ref IS NOT NULL", (slug,)
+        )
+    }
+    groups: dict[str, list[Submission]] = {}
+    for s in items:
+        key = keys.get(s.ref, (f"ref:{s.ref}", None))[0]
+        groups.setdefault(_content_of(key), []).append(s)
+
+    sign = 1 if prof.direction == "higher" else -1
+    rows = []
+    for content, subs_ in groups.items():
+        scores = [s.public_score for s in subs_]
+        newest = max(subs_, key=lambda s: s.date)
+        key, target = keys.get(newest.ref, (content, None))
+        rows.append(
+            {
+                "content": content,
+                "mean": round(sum(scores) / len(scores), 6),
+                "reads": len(scores),
+                "spread": round(max(scores) - min(scores), 6),
+                "click": _sub_dict(newest),
+                "target": target,
+                "file": _local_file(ctx, key, target),
+            }
+        )
+    rows.sort(key=lambda r: -sign * r["mean"])
+    band = max((r["spread"] for r in rows if r["reads"] > 1), default=0.0)
+
+    chosen = [rows[0]]
+    rows[0]["why"] = "best mean score" + (f" over {rows[0]['reads']} reads" if rows[0]["reads"] > 1 else "")
+    if prof.picks >= 2 and len(rows) > 1:
+        near = [r for r in rows[1:] if abs(r["mean"] - rows[0]["mean"]) <= band] if band else []
+        near = near or rows[1 : 1 + NEAR_BEST_WITHOUT_REPEATS]
+        for r in near:
+            r["disagreement"] = disagreement(rows[0]["file"], r["file"]) if rows[0]["file"] and r["file"] else None
+        measured = [r for r in near if r["disagreement"] is not None]
+        notebooks = [r for r in near if (r["target"] or "").split(" v")[0] != (rows[0]["target"] or "").split(" v")[0]]
+        if measured:
+            hedge = max(measured, key=lambda r: r["disagreement"])
+            hedge["why"] = f"near the best and its predictions differ most (difference {hedge['disagreement']:.4g})"
+        elif rows[0]["target"] and rows[0]["target"].startswith("notebook ") and notebooks:
+            hedge = notebooks[0]
+            hedge["why"] = "near the best and made by a different notebook"
+        else:
+            hedge = near[0]
+            hedge["why"] = "the next best (ck could not compare the predictions)"
+        chosen.append(hedge)
+        for r in rows[1:]:
+            if len(chosen) >= prof.picks:
+                break
+            if r not in chosen:
+                r["why"] = "next best mean score"
+                chosen.append(r)
+
+    selected = set(ctx.adapter.selected(slug))
+    out_groups = []
+    for r in rows:
+        refs = [s.ref for s in groups[r["content"]]]
+        out_groups.append(
+            {
+                "mean": r["mean"],
+                "reads": r["reads"],
+                "spread": r["spread"],
+                "description": r["click"]["description"],
+                "click_ref": r["click"]["ref"],
+                "refs": refs,
+                "selected_now": bool(selected & set(refs)),
+            }
+        )
+    suggested = [
+        {
+            **r["click"],
+            "mean": r["mean"],
+            "reads": r["reads"],
+            "spread": r["spread"],
+            "why": r["why"],
+            "selected_now": bool(selected & {s.ref for s in groups[r["content"]]}),
+        }
+        for r in chosen
+    ]
+    done = all(s["selected_now"] for s in suggested)
+    return {
+        **base,
+        "noise_band": band,
+        "suggested": suggested,
+        "selected_now": sorted(selected),
+        "already_selected": done,
+        "groups": out_groups[:10],
+        "how_to_select": (
+            f"Open {url}, find each suggested submission by its description and date, and turn on "
+            "'Use for Final Score' for it (turn it off for any others). Kaggle has no API for this."
+        ),
+        "note": None
+        if band
+        else "No submission was scored more than once, so ck can't measure score noise; small gaps may be luck.",
     }
 
 

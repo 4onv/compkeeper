@@ -112,6 +112,8 @@ class Adapter(Protocol):
     def comp_info(self, slug: str) -> CompInfo: ...
     def limits(self, slug: str) -> Limits: ...
     def submissions(self, slug: str, all_pages: bool = False) -> list[Submission]: ...
+
+    def selected(self, slug: str) -> list[int]: ...
     def leaderboard(self, slug: str, depth: int) -> list[LbRow]: ...
     def quota(self) -> Quota | None: ...
     def data_files(self, slug: str) -> list[str]: ...
@@ -299,6 +301,12 @@ class KaggleAdapter:
             if not token:
                 break
         return out
+
+    def selected(self, slug: str) -> list[int]:
+        """The submissions currently chosen for the final score (read-only; Kaggle has no API to choose them)."""
+        from kagglesdk.competitions.types.competition_enums import SubmissionGroup
+
+        return [int(s.ref) for s in self._submission_pages(slug, True, SubmissionGroup.SUBMISSION_GROUP_SELECTED, 5)]
 
     def submissions(self, slug: str, all_pages: bool = False) -> list[Submission]:
         out = []
@@ -519,6 +527,7 @@ class FakeAdapter:
         self.files: list[str] | None = None  # None: made up from sample_value
         self.pages_value: dict[str, str] = {}
         self.limits_value: Limits | None = None  # None: worked out from the seeded submissions
+        self.selected_refs: list[int] = []  # the final picks chosen on Kaggle's website
 
     @classmethod
     def from_fixture(cls, path) -> FakeAdapter:
@@ -604,6 +613,9 @@ class FakeAdapter:
             return self.limits_value
         used = self._used_today()
         return Limits(used, self.max_daily, max(0, self.max_daily - used), len(self._subs))
+
+    def selected(self, slug: str) -> list[int]:
+        return list(self.selected_refs)
 
     def submissions(self, slug: str, all_pages: bool = False) -> list[Submission]:
         return sorted(self._subs, key=lambda s: s.date, reverse=True)
