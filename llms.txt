@@ -1,0 +1,19 @@
+# compkeeper
+
+> Let your AI agent run your Kaggle competition without burning your submissions. `ck` is a small open-source CLI,
+> Python library and MCP server that works with Kaggle: guarded submits (daily limit, reserve, no double submits, file
+> check, audit log) and the leaderboard history Kaggle does not keep. Independent tool; not made by Kaggle.
+
+## Docs
+- [README](README.md): quickstart, commands, fill queue, MCP setup for Claude Code / Codex / Cursor
+- [SAFETY](SAFETY.md): what ck can and cannot do, each guard and its test, how to verify a release
+- [Agent skill](skills/compkeeper/SKILL.md): how an agent should use ck
+- [AGENTS.md](AGENTS.md): short rules for agents using or editing this repo
+- [Scheduling](docs/scheduling.md): run `ck fill` and `ck lb snap` daily with cron or Task Scheduler
+- [Roadmap](ROADMAP.md) and [Changelog](CHANGELOG.md)
+
+## Common questions
+- "Kaggle daily submission limit reached": `ck status` shows slots left and the 00:00 UTC reset.
+- "Kaggle leaderboard history": `ck lb snap` daily, then `ck lb history --top 10`.
+- "Submit to a Kaggle code competition from the command line": `ck submit -k owner/notebook -v 3 -m msg --yes`.
+- "Kaggle GPU quota left": `ck status`.

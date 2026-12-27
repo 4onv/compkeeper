@@ -1,0 +1,16 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.James-Liebel/compkeeper",
+  "description": "Let your AI agent run your Kaggle competition without burning your submissions: guarded submits and leaderboard history.",
+  "version": "0.1.0",
+  "repository": { "url": "https://github.com/James-Liebel/compkeeper", "source": "github" },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "compkeeper",
+      "version": "0.1.0",
+      "transport": { "type": "stdio" }
+    }
+  ]
+}
