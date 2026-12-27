@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from compkeeper.mcp_server import build_tools
 
 
@@ -9,6 +11,22 @@ def test_tools_exist_and_submit_is_two_step(env):
     sent = tools["submit"](message="m", file=env.csv(), confirm=True, by="agent-1")
     assert sent["result"] == "sent" and len(env.fake.sent) == 1
     assert tools["log"]()["events"][0]["by"] == "agent-1"
+
+
+def test_mcp_cannot_submit_outside_the_project_or_credentials(env, tmp_path_factory):
+    tools = build_tools(env.root, env.fake)
+    outside = tmp_path_factory.mktemp("away") / "p.csv"
+    outside.write_text("id,label\n1,0\n2,1\n3,0\n")
+    for path in (str(outside), str(Path.home() / ".kaggle" / "kaggle.json")):
+        out = tools["submit"](message="m", file=path, confirm=True)
+        assert out["ok"] is False and env.fake.sent == []
+
+
+def test_mcp_submit_accepts_output_file_and_validates_version(env):
+    tools = build_tools(env.root, env.fake)
+    out = tools["submit"](message="m", kernel="alice/nb", version=2, output_file="preds.csv", confirm=True)
+    assert out["result"] == "sent" and env.fake.sent[0]["file"] == "preds.csv"
+    assert tools["submit"](message="m2", kernel="alice/nb", version=0)["ok"] is False
 
 
 def test_tool_errors_return_the_fix_instead_of_crashing(env):

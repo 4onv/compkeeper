@@ -1,7 +1,10 @@
+from pathlib import Path
+
 import pytest
 
 from compkeeper import core
 from compkeeper.errors import UsageError
+from compkeeper.queue import Entry
 
 
 def test_same_file_and_message_is_sent_once(env):
@@ -11,10 +14,12 @@ def test_same_file_and_message_is_sent_once(env):
     assert len(env.fake.sent) == 1
 
 
-def test_again_flag_and_new_message_allow_a_resend(env):
+def test_same_content_with_a_new_message_is_still_the_same_submission(env):
     core.submit(env.ctx, env.csv(), "m", confirm=True)
-    core.submit(env.ctx, env.csv(), "m2", confirm=True)
-    core.submit(env.ctx, env.csv(), "m", confirm=True, again=True)
+    assert core.submit(env.ctx, env.csv(), "other message", confirm=True)["result"] == "skipped"
+    assert core.submit(env.ctx, env.csv(), "m", confirm=True, again=True)["result"] == "sent"
+    env.csv("q.csv")  # different content is a different submission
+    assert core.submit(env.ctx, "q.csv", "m", confirm=True)["result"] == "sent"
     assert len(env.fake.sent) == 3
 
 
@@ -30,11 +35,12 @@ def test_crash_after_kaggle_accepted_never_double_submits(env):
 
 def test_crash_before_kaggle_confirmed_asks_instead_of_guessing(env):
     ctx = env.ctx
-    key = f"submit:example-comp:{core._file_hash(__import__('pathlib').Path(env.csv()))}:{core._short_hash('m')}"
+    entry = Entry("m", file=env.csv(), resolved=Path(env.csv()))
+    key = core._key(ctx, entry)
     ctx.store.claim_key(key, "example-comp", "2026-03-10T11:59:00Z", "m", "cli")  # pending, never sent
     with pytest.raises(UsageError) as e:
         core.submit(ctx, env.csv(), "m", confirm=True)
-    assert "--again" in e.value.fix
+    assert "ck subs --sync" in e.value.fix and "--again" in e.value.fix
     assert env.fake.sent == []
     core.submit(ctx, env.csv(), "m", confirm=True, again=True)  # the human's explicit override
     assert len(env.fake.sent) == 1

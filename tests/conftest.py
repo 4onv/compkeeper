@@ -27,7 +27,9 @@ class Env:
         self.ctx = core.Context(self.cfg, self.fake, Store(self.cfg.db_path), now=lambda: self.clock["t"])
         return self.ctx
 
-    def csv(self, name="p.csv", text="id,label\n1,0\n2,1\n3,0\n"):
+    def csv(self, name="p.csv", text=None):
+        """Write a valid 3-row CSV. Content differs per file name, because ck identifies a submission by content."""
+        text = f"id,label\n1,{name}\n2,1\n3,0\n" if text is None else text
         (self.root / name).write_text(text, encoding="utf-8")
         return str(self.root / name)
 

@@ -11,13 +11,16 @@ import csv
 import hashlib
 import json
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 
 from . import queue as queue_mod
 from .adapter import Adapter, Sample, Submission, read_csv_shape
 from .config import Config
 from .errors import ApiError, AuthError, CkError, LimitError, UsageError
+from .lock import file_lock
 from .store import Store
 from .timeutil import iso, next_reset, utc_day, utcnow
 
@@ -143,7 +146,13 @@ def _sub_dict(s: Submission) -> dict:
 def subs(ctx: Context, sync: bool = False, limit: int = 20) -> dict:
     items = ctx.adapter.submissions(ctx.cfg.competition)
     new_events = 0
+    reconciled: list[dict] = []
     if sync:
+        pending = ctx.store.db.execute(
+            "SELECT key, message FROM submit_keys WHERE competition=? AND state='pending'", (ctx.cfg.competition,)
+        ).fetchall()
+        for row in pending:  # settle submits that were interrupted before Kaggle confirmed them
+            reconciled.append({"message": row["message"], "result": _settle(ctx, row["key"], items)})
         for s in items:
             if s.status == "pending":
                 continue
@@ -156,6 +165,7 @@ def subs(ctx: Context, sync: bool = False, limit: int = 20) -> dict:
         "total": len(items),
         "synced": sync,
         "new_events": new_events,
+        "reconciled": reconciled,
     }
 
 
@@ -255,67 +265,100 @@ def lb_history(ctx: Context, top: int = 10) -> dict:
 # ---------------------------------------------------------------------------
 # pre-submit file check
 # ---------------------------------------------------------------------------
-def _sample(ctx: Context) -> Sample | None:
+CREDENTIAL_NAMES = {"kaggle.json", "access_token"}
+DEFAULT_EXTENSIONS = {".csv", ".zip", ".gz", ".parquet"}  # used when the competition has no sample file
+PENDING_TOLERANCE = timedelta(minutes=5)  # clock difference allowed when matching Kaggle's list
+PENDING_RELEASE_AFTER = timedelta(minutes=30)  # a pending submit Kaggle never listed is released after this
+
+
+def _sample(ctx: Context, refresh: bool = False) -> Sample | None:
     """The sample_submission shape, downloaded once (read-only) and cached in .ck/."""
     cache = ctx.cfg.state_dir / f"sample_{ctx.cfg.competition}.json"
-    if cache.is_file():
+    if cache.is_file() and not refresh:
         try:
             d = json.loads(cache.read_text(encoding="utf-8"))
-            return Sample(d["columns"], d["n_rows"]) if d else None
+            return Sample(d["columns"], d["n_rows"], d.get("ext", ".csv")) if d else None
         except (ValueError, KeyError):
             pass
     sample = ctx.adapter.sample(ctx.cfg.competition)
     ctx.cfg.state_dir.mkdir(parents=True, exist_ok=True)
-    cache.write_text(
-        json.dumps({"columns": sample.columns, "n_rows": sample.n_rows} if sample else None), encoding="utf-8"
-    )
+    data = {"columns": sample.columns, "n_rows": sample.n_rows, "ext": sample.ext} if sample else None
+    cache.write_text(json.dumps(data), encoding="utf-8")
     return sample
 
 
-def check_file(ctx: Context, file: str) -> dict:
+def _locate(ctx: Context, file: str, from_cli: bool, allow_outside: bool) -> tuple[Path, str | None]:
+    """Find the file and say if it must not be used. Queue and MCP paths are relative to the project folder."""
+    p = Path(file).expanduser()
+    if not p.is_absolute():
+        in_cwd = Path.cwd() / p
+        p = in_cwd if (from_cli and in_cwd.exists()) else ctx.cfg.root / p
+    p = p.resolve()
+    kaggle_dir = (Path.home() / ".kaggle").resolve()
+    if p.name.lower() in CREDENTIAL_NAMES or p == kaggle_dir or kaggle_dir in p.parents:
+        return p, "Refusing to submit a Kaggle credentials file."
+    root = ctx.cfg.root.resolve()
+    if not allow_outside and p != root and root not in p.parents:
+        return p, f"The file is outside the project folder ({root})."
+    return p, None
+
+
+def check_file(
+    ctx: Context, file: str, from_cli: bool = False, allow_outside: bool = False, refresh: bool = False
+) -> dict:
     """Does this file look like a valid submission? Never raises for a bad file; reports problems."""
-    path = _resolve(ctx, file)
+    path, bad = _locate(ctx, file, from_cli, allow_outside)
     problems: list[str] = []
     notes: list[str] = []
-    if not path.is_file():
+    fix = None
+    if bad:
+        problems.append(bad)
+        fix = (
+            "Copy the file into the project folder."
+            if not from_cli
+            else "Copy the file into the project folder, or (people only) add --allow-outside."
+        )
+        if bad.startswith("Refusing"):
+            fix = "Submit a predictions file instead."
+    elif not path.is_file():
         problems.append(f"File not found: {file}")
+        fix = f"Check the path. Relative paths are looked up in {ctx.cfg.root}"
     elif path.stat().st_size == 0:
         problems.append(f"File is empty: {file}")
+        fix = "Write your predictions into the file, then run: ck check " + file
+    elif ctx.info().code_only:
+        problems.append("This is a code competition: it takes a notebook, not a file.")
+        fix = "Submit a notebook version instead: ck submit -k owner/notebook -v <version> -m MESSAGE"
     else:
-        info = ctx.info()
-        if info.code_only:
-            notes.append("Code competition: submit a notebook with -k/-v; no file check is possible.")
-        elif path.suffix.lower() != ".csv":
-            notes.append("Only .csv files are compared with the sample submission; other types are not checked.")
+        sample = _sample(ctx, refresh)
+        allowed = {sample.ext} if sample else DEFAULT_EXTENSIONS
+        if path.suffix.lower() not in allowed:
+            problems.append(
+                f"File type {path.suffix or '(none)'} is not allowed here; use {' or '.join(sorted(allowed))}."
+            )
+            fix = "Save your predictions in the right file type, then run: ck check " + file
+        elif sample is None:
+            notes.append(
+                "This competition has no sample submission, so only 'exists, not empty, right type' was checked."
+            )
+        elif not sample.columns:
+            notes.append("The sample submission is not a CSV, so its columns and rows were not compared.")
         else:
-            sample = _sample(ctx)
-            if sample is None:
-                notes.append(
-                    "This competition has no sample_submission.csv, so only 'exists and not empty' was checked."
-                )
+            got = read_csv_shape(path)
+            if got is None:
+                problems.append("The CSV has no header row.")
             else:
-                got = read_csv_shape(path)
-                if got is None:
-                    problems.append("The CSV has no header row.")
-                else:
-                    if got.columns != sample.columns:
-                        problems.append(f"Columns differ. Expected {sample.columns}, got {got.columns}.")
-                    if got.n_rows != sample.n_rows:
-                        problems.append(f"Row count differs. Expected {sample.n_rows}, got {got.n_rows}.")
-    return {
-        "file": file,
-        "ok": not problems,
-        "problems": problems,
-        "notes": notes,
-        "fix": "Fix the file so it matches the competition's sample_submission.csv, then run: ck check " + file
-        if problems
-        else None,
-    }
-
-
-def _resolve(ctx: Context, file: str) -> Path:
-    p = Path(file)
-    return p if p.is_absolute() else (Path.cwd() / p if (Path.cwd() / p).exists() else ctx.cfg.root / p)
+                if {c.lower() for c in got.columns} != {c.lower() for c in sample.columns}:
+                    problems.append(f"Columns differ. Expected {sample.columns}, got {got.columns}.")
+                if got.n_rows != sample.n_rows:
+                    problems.append(f"Row count differs. Expected {sample.n_rows}, got {got.n_rows}.")
+            if problems:
+                fix = (
+                    "Make the file match the competition's sample_submission.csv, then run: ck check "
+                    + file
+                    + ". If the competition changed its sample file, add --refresh."
+                )
+    return {"file": file, "path": str(path), "ok": not problems, "problems": problems, "notes": notes, "fix": fix}
 
 
 # ---------------------------------------------------------------------------
@@ -323,7 +366,22 @@ def _resolve(ctx: Context, file: str) -> Path:
 # ---------------------------------------------------------------------------
 def _live_slots(ctx: Context) -> tuple[int, int, int]:
     """(used, limit, usable) read live from Kaggle. usable respects reserve."""
+    info = ctx.info()
+    if not info.joined:
+        raise AuthError(
+            f"You have not joined '{info.slug}'.",
+            f"Open https://www.kaggle.com/competitions/{info.slug}, click 'Join Competition', accept the rules.",
+        )
+    if info.deadline and info.deadline < ctx.now():
+        raise UsageError(
+            "This competition has closed, so it takes no more submissions.", "Check the deadline on its page."
+        )
     lim = ctx.adapter.limits(ctx.cfg.competition)
+    if lim.remaining_now <= 0 and lim.used_today == 0:
+        raise UsageError(
+            "Kaggle says you may send 0 submissions right now, and none are used today.",
+            f"Check that you accepted the rules and are on a team: https://www.kaggle.com/competitions/{info.slug}",
+        )
     usable = min(lim.limit - lim.used_today - ctx.cfg.reserve, lim.remaining_now)
     return lim.used_today, lim.limit, max(0, usable)
 
@@ -342,73 +400,82 @@ def _limit_error(ctx: Context, used: int, limit: int) -> LimitError:
     )
 
 
-def _pending_match(ctx: Context, key_row, message: str) -> bool:
-    """After a crash: did Kaggle actually accept a submission with this message?"""
-    since = _parse(key_row["created_utc"])
-    return any(
-        s.description == message and s.date >= since.replace(second=0)
-        for s in ctx.adapter.submissions(ctx.cfg.competition)
+def _settle(ctx: Context, key: str, listed: list[Submission] | None = None) -> str:
+    """Resolve a pending key against Kaggle's list. Returns: none, sent, failed, waiting."""
+    row = ctx.store.key_state(key)
+    if row is None:
+        return "none"
+    if row["state"] != "pending":
+        return row["state"]
+    created = _parse(row["created_utc"])
+    if listed is None:
+        listed = ctx.adapter.submissions(ctx.cfg.competition)
+    for s in listed:
+        if s.description == row["message"] and s.date >= created - PENDING_TOLERANCE:
+            ctx.store.set_key(key, "sent", iso(ctx.now()), s.ref)
+            return "sent"
+    if ctx.now() - created > PENDING_RELEASE_AFTER:  # Kaggle never listed it: it did not go through
+        ctx.store.set_key(key, "failed", iso(ctx.now()))
+        ctx.store.add_event(
+            iso(ctx.now()), "submit_unconfirmed", ctx.cfg.competition, {"message": row["message"], "key": key}, key
+        )
+        return "failed"
+    return "waiting"
+
+
+def _waiting_error() -> UsageError:
+    return UsageError(
+        "An earlier run of this submission stopped before Kaggle confirmed it, and Kaggle does not list it yet.",
+        "Run: ck subs --sync. If Kaggle still does not list it after 30 minutes, ck lets you retry by itself "
+        "(or add --again to retry right now).",
     )
 
 
 def _send(ctx: Context, entry: queue_mod.Entry, key: str, by: str) -> dict:
     """Send one submission. Every guard that must be live runs here, right before the call."""
     st = ctx.store
-    existing = st.key_state(key)
-    if existing is not None:
-        if existing["state"] == "sent":
-            return {"result": "skipped", "reason": "already_sent", "ref": existing["ref"]}
-        if existing["state"] == "pending":
-            if _pending_match(ctx, existing, entry.message):
-                st.set_key(key, "sent", iso(ctx.now()))
-                return {"result": "skipped", "reason": "already_sent", "ref": existing["ref"]}
-            raise UsageError(
-                "An earlier run of this submission stopped before Kaggle confirmed it, and it is not on Kaggle yet.",
-                "Run: ck subs --sync. If it is still missing a few minutes later, re-run with --again.",
-            )
-        st.drop_key(key)  # state 'failed': safe to retry
+    state = _settle(ctx, key)
+    if state == "sent":
+        return {"result": "skipped", "reason": "already_sent", "ref": st.key_state(key)["ref"]}
+    if state == "waiting":
+        raise _waiting_error()
+    if state == "failed":
+        st.drop_key(key)  # Kaggle did not accept it earlier: safe to retry
     used, limit, usable = _live_slots(ctx)  # live re-check, right before sending
     if usable <= 0:
         err = _limit_error(ctx, used, limit)
-        st.add_event(
-            iso(ctx.now()),
-            "submit_refused",
-            ctx.cfg.competition,
-            {"by": by, "message": entry.message, "reason": err.message},
-        )
+        event = {"by": by, "message": entry.message, "reason": err.message}
+        st.add_event(iso(ctx.now()), "submit_refused", ctx.cfg.competition, event)
         raise err
     if not st.claim_key(key, ctx.cfg.competition, iso(ctx.now()), entry.message, by):
         return {"result": "skipped", "reason": "already_in_progress", "ref": None}
     try:
         if entry.kernel:
             ref = ctx.adapter.submit_code(
-                ctx.cfg.competition, entry.kernel, entry.version or 0, entry.output_file, entry.message
+                ctx.cfg.competition, entry.kernel, entry.version, entry.output_file, entry.message
             )
         else:
-            ref = ctx.adapter.submit_file(ctx.cfg.competition, str(_resolve(ctx, entry.file or "")), entry.message)
-    except CkError as e:  # Kaggle said no: safe to retry later
-        st.set_key(key, "failed", iso(ctx.now()))
+            ref = ctx.adapter.submit_file(ctx.cfg.competition, str(entry.resolved), entry.message)
+    except CkError as e:
+        if e.definite:  # Kaggle surely did not accept it: a retry is safe
+            st.set_key(key, "failed", iso(ctx.now()))
+            kind = "submit_failed"
+        else:  # timeout / connection / server error: it may have gone through, so stay pending
+            kind = "submit_unknown"
         st.add_event(
-            iso(ctx.now()),
-            "submit_failed",
-            ctx.cfg.competition,
-            {"by": by, "message": entry.message, "error": e.message},
+            iso(ctx.now()), kind, ctx.cfg.competition, {"by": by, "message": entry.message, "error": e.message}
         )
         raise
     # A crash before this point leaves the key 'pending'; the next run checks Kaggle before resending.
     st.set_key(key, "sent", iso(ctx.now()), ref)
-    st.add_event(
-        iso(ctx.now()),
-        "submit_sent",
-        ctx.cfg.competition,
-        {
-            "by": by,
-            "message": entry.message,
-            "target": entry.describe(),
-            "ref": ref,
-            "slots_left_after": max(0, usable - 1),
-        },
-    )
+    event = {
+        "by": by,
+        "message": entry.message,
+        "target": entry.describe(),
+        "ref": ref,
+        "slots_left_after": max(0, usable - 1),
+    }
+    st.add_event(iso(ctx.now()), "submit_sent", ctx.cfg.competition, event)
     return {"result": "sent", "ref": ref}
 
 
@@ -416,9 +483,10 @@ def _entry_from_args(file, kernel, version, output_file, message) -> queue_mod.E
     if not message:
         raise UsageError("A message is required.", 'Add: -m "what this submission is"')
     if kernel:
-        if not version:
+        queue_mod.check_kernel(kernel)
+        if version is None or version < 1:
             raise UsageError(
-                "Code competitions need both a notebook and its version.",
+                "Code competitions need the notebook version, 1 or higher.",
                 "Add: -v <version number> (the version shown after `kaggle kernels push`)",
             )
         return queue_mod.Entry(
@@ -429,12 +497,41 @@ def _entry_from_args(file, kernel, version, output_file, message) -> queue_mod.E
     return queue_mod.Entry(message, file=file)
 
 
+def _prepare(ctx: Context, entry: queue_mod.Entry, from_cli: bool, allow_outside: bool, refresh: bool = False) -> dict:
+    """Check a file entry and remember its resolved path. Notebook entries need no check."""
+    if entry.kernel:
+        return {"ok": True, "problems": [], "notes": ["Code competition: no file check."], "fix": None}
+    check = check_file(ctx, entry.file or "", from_cli, allow_outside, refresh)
+    if check["ok"]:
+        entry.resolved = Path(check["path"])
+    return check
+
+
+def _key(ctx: Context, entry: queue_mod.Entry, again: bool = False) -> str:
+    """One idempotency key for submit AND fill: the competition plus WHAT is sent (file contents or notebook)."""
+    if entry.kernel:
+        ident = f"code:{entry.kernel}@{entry.version}:{entry.output_file}"
+    else:
+        ident = f"file:{_file_hash(entry.resolved)}"
+    key = f"{ctx.cfg.competition}:{ident}"
+    if entry.daily:
+        key += f":{utc_day(ctx.now())}"
+    if again:
+        key += f":again-{iso(ctx.now())}"
+    return key
+
+
 def _require_allowed(ctx: Context) -> None:
     if not ctx.cfg.allow_submit:
         raise UsageError(
             "Submitting is turned off in ck.toml (allow_submit = false).",
             "Set allow_submit = true in ck.toml to let ck submit.",
         )
+
+
+def _submit_lock(ctx: Context, active: bool):
+    """Only one ck at a time may check, claim and send."""
+    return file_lock(ctx.cfg.state_dir / "submit.lock") if active else nullcontext()
 
 
 def submit(
@@ -447,85 +544,94 @@ def submit(
     by: str = "cli",
     confirm: bool = False,
     again: bool = False,
+    from_cli: bool = False,
+    allow_outside: bool = False,
 ) -> dict:
     """Guarded submit. Without confirm it only reports the plan."""
     entry = _entry_from_args(file, kernel, version, output_file, message)
-    if entry.kernel:
-        ident = f"{entry.kernel}@{entry.version}:{entry.output_file}"
-        problems: list[str] = []
-        check = {"ok": True, "problems": [], "notes": ["Code competition: no file check."]}
-    else:
-        check = check_file(ctx, entry.file or "")
-        problems = check["problems"]
-        ident = _file_hash(_resolve(ctx, entry.file or "")) if not problems else ""
-    used, limit, usable = _live_slots(ctx)
-    plan = {
-        "competition": ctx.cfg.competition,
-        "target": entry.describe(),
-        "message": message,
-        "by": by,
-        "used_today": used,
-        "daily_limit": limit,
-        "reserve": ctx.cfg.reserve,
-        "slots_left_after": max(0, usable - 1),
-        "check": check,
-        "confirmed": confirm,
-    }
-    if problems:
-        raise UsageError("The file failed the pre-submit check: " + " ".join(problems), check["fix"])
-    key = f"submit:{ctx.cfg.competition}:{ident}:{_short_hash(message)}"
-    if again:
-        key += f":again-{iso(ctx.now())}"
-    if not confirm:
-        if usable <= 0:
-            plan["blocked"] = _limit_error(ctx, used, limit).to_dict()
-        elif ctx.cfg.allow_submit is False:
-            plan["blocked"] = {"message": "Submitting is turned off in ck.toml (allow_submit = false)."}
-        plan["result"] = "dry_run"
-        plan["next"] = "Add --yes (MCP: confirm=true) to send it."
+    if confirm:
+        _require_allowed(ctx)
+    with _submit_lock(ctx, confirm):
+        check = _prepare(ctx, entry, from_cli, allow_outside)
+        if not check["ok"]:
+            raise UsageError("The file failed the pre-submit check: " + " ".join(check["problems"]), check["fix"] or "")
+        used, limit, usable = _live_slots(ctx)
+        plan = {
+            "competition": ctx.cfg.competition,
+            "target": entry.describe(),
+            "message": message,
+            "by": by,
+            "used_today": used,
+            "daily_limit": limit,
+            "reserve": ctx.cfg.reserve,
+            "slots_left_after": max(0, usable - 1),
+            "check": check,
+            "confirmed": confirm,
+        }
+        key = _key(ctx, entry, again)
+        if not confirm:
+            if usable <= 0:
+                plan["blocked"] = _limit_error(ctx, used, limit).to_dict()
+            elif not ctx.cfg.allow_submit:
+                plan["blocked"] = {"message": "Submitting is turned off in ck.toml (allow_submit = false)."}
+            elif ctx.store.key_state(key) is not None:
+                plan["blocked"] = {
+                    "message": "This exact file or notebook was already sent (or is being sent).",
+                    "fix": "Use --again to send it on purpose.",
+                }
+            plan["result"] = "dry_run"
+            plan["next"] = "Add --yes (MCP: confirm=true) to send it."
+            return plan
+        plan.update(_send(ctx, entry, key, by))
         return plan
-    _require_allowed(ctx)
-    plan.update(_send(ctx, entry, key, by))
-    return plan
 
 
 # ---------------------------------------------------------------------------
 # fill
 # ---------------------------------------------------------------------------
-def _fill_key(ctx: Context, e: queue_mod.Entry) -> str:
-    if e.once:
-        return f"fill-once:{ctx.cfg.competition}:{e.line_id}"
-    return f"fill:{ctx.cfg.competition}:{utc_day(ctx.now())}:{e.line_id}"
-
-
 def fill(ctx: Context, confirm: bool = False, by: str = "fill") -> dict:
     """Use today's unused slots from the queue file. Dry run unless confirm."""
+    if confirm:
+        _require_allowed(ctx)
+    with _submit_lock(ctx, confirm):
+        return _fill_locked(ctx, confirm, by)
+
+
+def _fill_locked(ctx: Context, confirm: bool, by: str) -> dict:
     entries = queue_mod.load_queue(ctx.cfg.queue_path)
     used, limit, usable = _live_slots(ctx)
-    plan: list[dict] = []
+    listed = None
+    plan: list[tuple[dict, queue_mod.Entry | None, str]] = []
     slots = usable
+    seen: dict[str, int] = {}
     for e in entries:
-        row = {"line": e.line_no, "target": e.describe(), "message": e.message, "once": e.once}
-        key = _fill_key(ctx, e)
-        state = ctx.store.key_state(key)
-        if state is not None and state["state"] == "sent":
-            row.update(action="skip", reason="already sent " + ("ever" if e.once else "today"))
-        elif state is not None and state["state"] == "pending":
-            row.update(action="skip", reason="an earlier run was interrupted; run: ck subs --sync, then ck fill again")
-        elif e.file and not _resolve(ctx, e.file).is_file():
-            row.update(action="skip", reason=f"file not found: {e.file}")
-        elif slots <= 0:
-            row.update(action="skip", reason="no free slot left today")
+        row = {"line": e.line_no, "target": e.describe(), "message": e.message, "daily": e.daily}
+        check = _prepare(ctx, e, from_cli=False, allow_outside=False)
+        key = ""
+        if not check["ok"]:
+            row.update(action="skip", reason="failed file check: " + " ".join(check["problems"]))
         else:
-            problems = check_file(ctx, e.file)["problems"] if e.file else []
-            if problems:
-                row.update(action="skip", reason="failed file check: " + " ".join(problems))
+            key = _key(ctx, e)
+            if ctx.store.key_state(key) is not None and ctx.store.key_state(key)["state"] == "pending":
+                listed = listed if listed is not None else ctx.adapter.submissions(ctx.cfg.competition)
+            state = _settle(ctx, key, listed)
+            if key in seen:
+                row.update(action="skip", reason=f"same content as line {seen[key]}")
+            elif state == "sent":
+                row.update(
+                    action="skip", reason="already sent " + ("today" if e.daily else "(same content sent before)")
+                )
+            elif state == "waiting":
+                row.update(
+                    action="skip", reason="an earlier run was interrupted; run: ck subs --sync, then ck fill again"
+                )
+            elif slots <= 0:
+                row.update(action="skip", reason="no free slot left today")
             else:
                 row.update(action="send")
                 slots -= 1
-        row["_key"] = key
-        row["_entry"] = e
-        plan.append(row)
+            seen.setdefault(key, e.line_no)
+        plan.append((row, e, key))
     result = {
         "competition": ctx.cfg.competition,
         "dry_run": not confirm,
@@ -536,11 +642,8 @@ def fill(ctx: Context, confirm: bool = False, by: str = "fill") -> dict:
         "entries": [],
         "error": None,
     }
-    if confirm:
-        _require_allowed(ctx)
     stop = False
-    for row in plan:
-        e, key = row.pop("_entry"), row.pop("_key")
+    for row, e, key in plan:
         if row["action"] == "send" and confirm and not stop:
             try:
                 row.update(_send(ctx, e, key, by))

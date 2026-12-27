@@ -14,6 +14,8 @@ class CkError(Exception):
 
     exit_code = EXIT_USAGE
     code = "usage"
+    # True when we KNOW Kaggle did not accept a submit. Only then may a submit be retried.
+    definite = True
 
     def __init__(self, message: str, fix: str = ""):
         super().__init__(message)
@@ -51,3 +53,7 @@ class ApiError(CkError):
 
     exit_code = EXIT_API
     code = "api"
+
+    def __init__(self, message: str, fix: str = "", definite: bool = False):
+        super().__init__(message, fix)
+        self.definite = definite  # False: timeout / connection / 5xx, so Kaggle may have accepted it

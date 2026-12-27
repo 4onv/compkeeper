@@ -47,7 +47,7 @@ reserve = 0
 # false: ck never submits; it only shows what it would do. Safety checks run either way.
 allow_submit = true
 
-# Text file used by `ck fill`. One submission per line; see the README.
+# Text file used by `ck fill`, relative to this folder. One submission per line; see the README.
 fill_queue = "fill_queue.txt"
 
 # Only changes how times are shown. Stored times are always UTC. Example: "America/Chicago"
@@ -85,11 +85,17 @@ def load(start: Path) -> Config:
     reserve = data.get("reserve", 0)
     if not isinstance(reserve, int) or isinstance(reserve, bool) or reserve < 0:
         raise UsageError("reserve in ck.toml must be a whole number, 0 or more.", "Set for example: reserve = 1")
+    allow = data.get("allow_submit", True)
+    if not isinstance(allow, bool):
+        raise UsageError(
+            f"allow_submit in ck.toml must be true or false without quotes, not {allow!r}.",
+            "Write it like this: allow_submit = false",
+        )
     return Config(
         competition=comp,
         root=root,
         reserve=reserve,
-        allow_submit=bool(data.get("allow_submit", True)),
+        allow_submit=allow,
         fill_queue=str(data.get("fill_queue", "fill_queue.txt")),
         display_tz=str(data.get("display_tz", "UTC")),
         team=str(data.get("team", "")),

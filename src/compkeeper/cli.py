@@ -55,7 +55,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-f", "--output-file", help="code competitions: file the notebook writes (default submission.csv)")
     sp.add_argument("--by", default=os.environ.get("CK_BY", "cli"), help="who is sending this (logged); default 'cli'")
     sp.add_argument("--yes", action="store_true", help="really send it (without this, only a plan is shown)")
-    sp.add_argument("--again", action="store_true", help="send even if the same file+message was sent before")
+    sp.add_argument("--again", action="store_true", help="send even if this same file or notebook was sent before")
+    sp.add_argument("--allow-outside", action="store_true", help="allow a file outside the project folder")
 
     sp = add("fill", "Use today's unused slots from your queue file (shows a plan unless --yes)")
     sp.add_argument("--yes", action="store_true", help="really send them")
@@ -63,6 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = add("check", "Check a file against the competition's sample submission (sends nothing)")
     sp.add_argument("file")
+    sp.add_argument("--refresh", action="store_true", help="download the sample submission again (it is cached)")
+    sp.add_argument("--allow-outside", action="store_true", help="allow a file outside the project folder")
 
     add("status", "Slots left today, reset time, pending scores, GPU/TPU quota")
     sp = add("subs", "List your submissions and scores")
@@ -83,7 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("competition", help="the competition name from its URL, e.g. titanic")
     sp.add_argument("--force", action="store_true", help="overwrite an existing ck.toml")
     add("demo", "Try compkeeper on invented sample data (no Kaggle account needed)")
-    add("mcp", "Run the MCP server so an AI agent can use ck (needs: pip install 'compkeeper[mcp]')")
+    add("mcp", "Run the MCP server so an AI agent can use ck")
     return p
 
 
@@ -131,12 +134,22 @@ def run(args, adapter=None) -> int:
             d = core.lb_history(ctx, args.top)
             _out(args, "lb history", d, render.lb_history(d, tz))
         elif cmd == "check":
-            d = core.check_file(ctx, args.file)
+            d = core.check_file(ctx, args.file, True, args.allow_outside, args.refresh)
             _out(args, cmd, d, render.check(d, tz))
             code = EXIT_OK if d["ok"] else UsageError.exit_code
         elif cmd == "submit":
             d = core.submit(
-                ctx, args.file, args.message, args.kernel, args.version, args.output_file, args.by, args.yes, args.again
+                ctx,
+                args.file,
+                args.message,
+                args.kernel,
+                args.version,
+                args.output_file,
+                args.by,
+                args.yes,
+                args.again,
+                from_cli=True,
+                allow_outside=args.allow_outside,
             )
             _out(args, cmd, d, render.submit(d, tz))
         elif cmd == "fill":

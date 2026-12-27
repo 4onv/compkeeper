@@ -50,6 +50,8 @@ def subs(d: dict, tz: str) -> str:
     lines.append(f"({len(d['submissions'])} of {d['total']} shown)")
     if d["synced"]:
         lines.append(f"Recorded {d['new_events']} new scored submission(s).")
+        for r in d["reconciled"]:
+            lines.append(f"Earlier interrupted submit '{r['message']}': {r['result']}")
     return "\n".join(lines)
 
 

@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import contextlib
 import csv
-import io
+import sys
 import tempfile
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -69,6 +69,7 @@ class Sample:
 
     columns: list[str]
     n_rows: int
+    ext: str = ".csv"  # file type of the sample; submissions must use the same type
 
 
 @dataclass
@@ -100,6 +101,7 @@ def _score(text) -> float | None:
 
 def read_csv_shape(path: Path) -> Sample | None:
     """Header columns and data-row count of a CSV file (None if empty)."""
+    csv.field_size_limit(2**31 - 1)  # allow very long cells
     with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:
         reader = csv.reader(f)
         header = next(reader, None)
@@ -141,7 +143,8 @@ class KaggleAdapter:
                 ) from e
             api = KaggleApi()
             try:
-                api.authenticate()
+                with contextlib.redirect_stdout(sys.stderr):  # kaggle prints; keep stdout clean (MCP)
+                    api.authenticate()
             except BaseException as e:  # kaggle may call sys.exit when it has no credentials
                 if isinstance(e, KeyboardInterrupt):
                     raise
@@ -160,13 +163,14 @@ class KaggleAdapter:
             if wait > 0:
                 time.sleep(wait)
             try:
-                return func(*args, **kwargs)
+                with contextlib.redirect_stdout(sys.stderr):  # kaggle prints; keep stdout clean (MCP)
+                    return func(*args, **kwargs)
             except (KeyboardInterrupt, SystemExit):
                 raise
             except Exception as e:
                 self._last_call = time.monotonic()
                 status = _http_status(e)
-                transient = status is None or status == 429 or status >= 500
+                transient = (status is None and not isinstance(e, ValueError)) or status == 429 or (status or 0) >= 500
                 if transient and attempt < self.retries:
                     time.sleep(delay)
                     delay *= 2
@@ -228,8 +232,7 @@ class KaggleAdapter:
 
     def leaderboard(self, slug: str, depth: int) -> list[LbRow]:
         api = self._client()
-        with contextlib.redirect_stdout(io.StringIO()):  # kaggle prints a page-token line
-            raw = self._call(api.competition_leaderboard_view, slug, page_size=depth, public=True) or []
+        raw = self._call(api.competition_leaderboard_view, slug, page_size=depth, public=True) or []
         return rank_rows([(r.team_name or "", _score(r.score)) for r in raw if r is not None])[:depth]
 
     def quota(self) -> Quota | None:
@@ -256,15 +259,17 @@ class KaggleAdapter:
         api = self._client()
         listing = self._call(api.competition_list_files, slug, page_size=200)
         names = [f.name for f in (listing.files or [])]
-        wanted = next(
-            (n for n in names if n.lower().startswith("sample_submission") and n.lower().endswith(".csv")), None
-        )
+        wanted = next((n for n in names if n.lower().startswith("sample_submission")), None)
         if wanted is None:
             return None
+        ext = Path(wanted).suffix.lower()
+        if ext != ".csv":
+            return Sample([], 0, ext)  # only the file type is known; contents are not compared
         with tempfile.TemporaryDirectory() as tmp:
             self._call(api.competition_download_file, slug, wanted, tmp, True, True, True)
             path = next(Path(tmp).rglob(Path(wanted).name), None)
-            return read_csv_shape(path) if path else None
+            shape = read_csv_shape(path) if path else None
+            return Sample(shape.columns, shape.n_rows, ext) if shape else None
 
     # -- writes (only called after every guard has passed) -----------------
     def submit_file(self, slug: str, path: str, message: str) -> int | None:
@@ -287,9 +292,15 @@ class KaggleAdapter:
 
 
 def _ref_or_raise(resp) -> int | None:
-    msg = getattr(resp, "message", "") or ""
-    if "fail" in msg.lower() or "error" in msg.lower():
-        raise ApiError(f"Kaggle did not accept the submission: {msg}", "Check the file/notebook and run: ck status")
+    """The official package reports a failed upload through this exact message; otherwise trust `ref`."""
+    from kaggle.api.kaggle_api_extended import KaggleApi
+
+    if getattr(resp, "message", None) == KaggleApi.COMPETITION_SUBMIT_UPLOAD_FAILED_MESSAGE:
+        raise ApiError(
+            "The file upload to Kaggle failed, so nothing was submitted.",
+            "Check your internet connection, then run the same command again.",
+            definite=True,
+        )
     ref = getattr(resp, "ref", None)
     return int(ref) if ref else None
 
@@ -300,6 +311,8 @@ def _http_status(e: Exception) -> int | None:
 
 
 def _translate(e: Exception, status: int | None):
+    """Turn a failure into a CkError. `definite` = Kaggle surely did not process it (4xx or a local error)."""
+    definite = isinstance(e, ValueError) or (status is not None and 400 <= status < 500)
     if status in (401, 403):
         return AuthError(
             "Kaggle refused the request (not logged in, or you have not joined this competition).",
@@ -309,11 +322,15 @@ def _translate(e: Exception, status: int | None):
         return ApiError(
             "Kaggle could not find that competition or notebook.",
             "Check the names, and that the competition still accepts submissions.",
+            definite=True,
         )
     if status == 429:
-        return ApiError("Kaggle says too many requests.", "Wait a few minutes, then try again.")
+        return ApiError("Kaggle says too many requests.", "Wait a few minutes, then try again.", definite=True)
+    if definite:
+        return ApiError(f"Kaggle rejected the request: {str(e)[:200]}", "Check the names and options you gave.", True)
     return ApiError(
-        f"Could not reach Kaggle: {str(e)[:200]}", "Check your internet connection and try again in a minute."
+        f"Could not reach Kaggle, or it did not answer: {str(e)[:200]}",
+        "Check your internet connection. If this was a submit, run: ck subs --sync (it may have gone through).",
     )
 
 
@@ -331,10 +348,12 @@ class FakeAdapter:
         self.quota_value: Quota | None = None
         self.sample_value: Sample | None = None
         self.code_only = False
+        self.deadline = datetime(2100, 1, 1, tzinfo=UTC)  # tests can set a past date
         self.sent: list[dict] = []  # every write call, for assertions
         self.next_ref = 1000
         self.fail_next_submit: Exception | None = None
         self.crash_after_submit = False  # simulate a crash right after Kaggle accepted
+        self.lose_reply_after_submit: Exception | None = None  # Kaggle accepted, but the answer never arrived
 
     def seed_submission(self, when: datetime, description="seed", status="complete", score=0.5, file_name="s.csv"):
         self.next_ref += 1
@@ -343,9 +362,7 @@ class FakeAdapter:
         )
 
     def comp_info(self, slug: str) -> CompInfo:
-        return CompInfo(
-            slug, "Example Competition", self.now() + timedelta(days=30), self.max_daily, self.joined, self.code_only
-        )
+        return CompInfo(slug, "Example Competition", self.deadline, self.max_daily, self.joined, self.code_only)
 
     def _used_today(self) -> int:
         today = utc_day(self.now())
@@ -385,6 +402,9 @@ class FakeAdapter:
                 self.team,
             )
         )
+        if self.lose_reply_after_submit is not None:
+            err, self.lose_reply_after_submit = self.lose_reply_after_submit, None
+            raise err
         if self.crash_after_submit:
             self.crash_after_submit = False
             raise SystemExit("simulated crash after Kaggle accepted the submission")

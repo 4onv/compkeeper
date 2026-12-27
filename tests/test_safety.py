@@ -12,10 +12,51 @@ def test_only_the_adapter_imports_kaggle():
         assert imports_kaggle == (path.name == "adapter.py"), path.name
 
 
-def test_ck_never_reads_credentials_or_environment_secrets():
+def test_ck_never_reads_credentials_while_running_every_command(env, monkeypatch, tmp_path, capsys):
+    """Run the commands with the fake adapter while any open() of a Kaggle credentials path fails the test."""
+    import builtins
+    import io
+
+    from compkeeper import core
+    from compkeeper.adapter import Quota
+    from compkeeper.mcp_server import build_tools
+
+    forbidden = (str((Path.home() / ".kaggle").resolve()).lower(), "kaggle.json", "access_token")
+    real_open = io.open
+
+    def guarded_open(file, *args, **kwargs):
+        name = str(file).lower() if not isinstance(file, int) else ""
+        assert not any(bad in name for bad in forbidden), f"tried to open {file}"
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", guarded_open)
+    monkeypatch.setattr(io, "open", guarded_open)
+    env.fake.quota_value = Quota(1, 30, 0, 20, env.clock["t"])
+    env.fake.seed_submission(env.clock["t"], "x")
+    env.fake.lb = [("You", 0.5), ("Other", 0.4)]
+    ctx = env.ctx
+    core.status(ctx)
+    core.subs(ctx, sync=True)
+    core.lb_snap(ctx)
+    core.lb_history(ctx)
+    core.check_file(ctx, env.csv())
+    core.submit(ctx, env.csv(), "m", confirm=True)
+    (env.root / "fill_queue.txt").write_text(f"{Path(env.csv('z.csv')).name} | z\n")
+    core.fill(ctx, confirm=True)
+    core.log(ctx)
+    core.export(ctx, "csv", str(tmp_path / "out"))
+    for tool in build_tools(env.root, env.fake).values():
+        if tool.__name__ in ("status", "subs", "lb_snap", "lb_history", "fill_plan", "log"):
+            tool()
+    # asking ck to submit a credentials file is refused before the file is ever opened
+    refused = core.check_file(ctx, str(Path.home() / ".kaggle" / "kaggle.json"))
+    assert not refused["ok"]
+    capsys.readouterr()
+
+
+def test_ck_reads_only_its_own_environment_variable():
     for path in SRC.glob("*.py"):
         text = path.read_text(encoding="utf-8")
-        assert "/.kaggle" not in text and "\\.kaggle" not in text and "kaggle.json" not in text, path.name
         for call in ("os.environ", "getenv"):
             if call in text:
                 assert path.name == "cli.py" and text.count("CK_BY") == 2, f"{path.name} reads the environment"

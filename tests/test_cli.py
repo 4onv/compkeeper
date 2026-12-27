@@ -91,3 +91,32 @@ def test_check_exit_code_and_demo_and_help(proj, capsys):
     assert run(proj, capsys, "check", "missing.csv")[0] == 2
     assert main(["demo"]) == 0 and "DEMO" in capsys.readouterr().out
     assert main([]) == 0 and "Safe by default" in capsys.readouterr().out
+
+
+def test_allow_submit_must_be_a_real_boolean(tmp_path):
+    from compkeeper.config import load
+    from compkeeper.errors import UsageError
+
+    (tmp_path / "ck.toml").write_text('competition = "example-comp"\nallow_submit = "false"\n')
+    with pytest.raises(UsageError) as e:
+        load(tmp_path)
+    assert "without quotes" in e.value.message and "allow_submit = false" in e.value.fix
+    (tmp_path / "ck.toml").write_text('competition = "example-comp"\nallow_submit = false\n')
+    assert load(tmp_path).allow_submit is False
+
+
+def test_cli_blocks_outside_files_unless_a_person_allows_it(proj, capsys, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("away") / "o.csv"
+    outside.write_text("id,label\n1,0\n", encoding="utf-8")
+    code, _, err = run(proj, capsys, "submit", str(outside), "-m", "m", "--yes")
+    assert code == 2 and "--allow-outside" in err and proj[1].sent == []
+    code, out, _ = run(proj, capsys, "submit", str(outside), "-m", "m", "--yes", "--allow-outside")
+    assert code == 0 and "SENT" in out
+
+
+def test_cli_refuses_version_zero_and_bad_notebook_names(proj, capsys):
+    assert run(proj, capsys, "submit", "-k", "alice/nb", "-v", "0", "-m", "m", "--yes")[0] == 2
+    assert run(proj, capsys, "submit", "-k", "notebook", "-v", "1", "-m", "m", "--yes")[0] == 2
+    assert proj[1].sent == []
+    assert run(proj, capsys, "submit", "-k", "alice/nb", "-v", "1", "-m", "m", "--yes")[0] == 0
+    assert proj[1].sent[0]["version"] == 1

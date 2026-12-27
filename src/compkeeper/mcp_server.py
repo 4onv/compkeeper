@@ -1,6 +1,6 @@
 # Copyright 2026 James Liebel
 # Licensed under the Apache License, Version 2.0. See LICENSE.
-"""MCP server (stdio): lets an AI agent use ck. Needs `pip install "compkeeper[mcp]"`.
+"""MCP server (stdio): lets an AI agent use ck. Installed with compkeeper.
 
 Same guards as the CLI. `submit` without confirm=true only returns the plan.
 """
@@ -26,7 +26,7 @@ def _server_class():
 
         return FastMCP
     except ImportError as e:
-        raise UsageError("The MCP server needs the 'mcp' package.", "Run: pip install 'compkeeper[mcp]'") from e
+        raise UsageError("The MCP server needs the 'mcp' package.", "Run: pip install -U compkeeper") from e
 
 
 def build_tools(root: Path, adapter=None) -> dict:
@@ -57,22 +57,30 @@ def build_tools(root: Path, adapter=None) -> dict:
         """Your rank/score over time and the gap to #1 and #top."""
         return run("lb history", lambda c: core.lb_history(c, top))
 
-    def check_submission(file: str) -> dict:
-        """Check a CSV against the competition's sample submission. Sends nothing."""
-        return run("check", lambda c: core.check_file(c, file))
+    def check_submission(file: str, refresh: bool = False) -> dict:
+        """Check a file against the competition's sample submission. Sends nothing.
+        The file must be inside the project folder. refresh=true downloads the sample again."""
+        return run("check", lambda c: core.check_file(c, file, refresh=refresh))
 
     def fill_plan() -> dict:
         """What `ck fill` would send today from the queue file. Sends nothing."""
         return run("fill plan", lambda c: core.fill(c, confirm=False))
 
     def submit(
-        message: str, file: str = "", kernel: str = "", version: int = 0, confirm: bool = False, by: str = "mcp-agent"
+        message: str,
+        file: str = "",
+        kernel: str = "",
+        version: int | None = None,
+        output_file: str = "",
+        confirm: bool = False,
+        by: str = "mcp-agent",
     ) -> dict:
         """Submit once, safely. Without confirm=true it returns the plan only. With confirm=true it sends,
-        after re-checking the live daily limit, the reserve, the file and that it was not sent before."""
+        after re-checking the live daily limit, the reserve, the file and that it was not sent before.
+        The file must be inside the project folder. For code competitions pass kernel and version (1 or more)."""
         return run(
             "submit",
-            lambda c: core.submit(c, file or None, message, kernel or None, version or None, None, by, confirm),
+            lambda c: core.submit(c, file or None, message, kernel or None, version, output_file or None, by, confirm),
         )
 
     def log(limit: int = 20) -> dict:
