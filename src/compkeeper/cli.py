@@ -1,0 +1,247 @@
+# Copyright 2026 James Liebel
+# Licensed under the Apache License, Version 2.0. See LICENSE.
+"""The `ck` command. Thin: parse arguments, call core, print. Never prompts."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from . import SCHEMA, __version__, core, render
+from .adapter import KaggleAdapter
+from .config import Config, load, write_default
+from .errors import EXIT_OK, CkError, UsageError
+from .store import Store
+
+DESCRIPTION = """\
+compkeeper (ck): let your AI agent run your Kaggle competition without burning your submissions.
+
+  Safe by default: ck never goes over the daily limit, never sends the same
+  submission twice, checks your file first, and logs everything. `ck submit`
+  and `ck fill` only show a plan until you add --yes.
+
+Works with Kaggle (independent tool; not made or endorsed by Kaggle).
+Add --json to any command for machine-readable output.
+Exit codes: 0 ok, 1 unexpected bug, 2 bad usage, 3 not logged in / not joined, 4 daily limit reached, 5 Kaggle error.
+"""
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):  # plain message + exit code 2, no wall of usage text
+        raise UsageError(message, "Run: ck --help")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = _Parser(prog="ck", description=DESCRIPTION, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version=f"compkeeper {__version__}")
+    p.add_argument("--json", action="store_true", help="print machine-readable JSON (schema ck/1)")
+    p.add_argument("--dir", default=".", help="project folder that holds ck.toml (default: current folder)")
+    sub = p.add_subparsers(dest="cmd", parser_class=_Parser, metavar="command")
+
+    def add(name, help_, **kw):
+        sp = sub.add_parser(name, help=help_, description=help_, **kw)
+        sp.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON")
+        sp.add_argument("--dir", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+        return sp
+
+    sp = add("submit", "Send ONE guarded submission (shows a plan unless --yes)")
+    sp.add_argument("file", nargs="?", help="the file to submit (not needed for notebooks)")
+    sp.add_argument("-m", "--message", required=True, help="short description of this submission")
+    sp.add_argument("-k", "--kernel", help="code competitions: owner/notebook")
+    sp.add_argument("-v", "--version", type=int, help="code competitions: notebook version number")
+    sp.add_argument("-f", "--output-file", help="code competitions: file the notebook writes (default submission.csv)")
+    sp.add_argument("--by", default=os.environ.get("CK_BY", "cli"), help="who is sending this (logged); default 'cli'")
+    sp.add_argument("--yes", action="store_true", help="really send it (without this, only a plan is shown)")
+    sp.add_argument("--again", action="store_true", help="send even if the same file+message was sent before")
+
+    sp = add("fill", "Use today's unused slots from your queue file (shows a plan unless --yes)")
+    sp.add_argument("--yes", action="store_true", help="really send them")
+    sp.add_argument("--by", default=os.environ.get("CK_BY", "fill"), help="who is sending (logged); default 'fill'")
+
+    sp = add("check", "Check a file against the competition's sample submission (sends nothing)")
+    sp.add_argument("file")
+
+    add("status", "Slots left today, reset time, pending scores, GPU/TPU quota")
+    sp = add("subs", "List your submissions and scores")
+    sp.add_argument("--sync", action="store_true", help="also record newly scored submissions in the history")
+    sp.add_argument("-n", type=int, default=20, help="how many to show (default 20)")
+
+    lb = add("lb", "Leaderboard history that Kaggle does not keep: 'ck lb snap', 'ck lb history'")
+    lb.add_argument("action", choices=["snap", "history"])
+    lb.add_argument("--top", type=int, default=10, help="history: compare with the score at rank N (default 10)")
+    lb.add_argument("--depth", type=int, default=100, help="snap: how many leaderboard rows to save (default 100)")
+
+    sp = add("log", "Show who submitted what and when (audit trail)")
+    sp.add_argument("-n", type=int, default=20)
+    sp = add("export", "Write your saved history to CSV or JSON files")
+    sp.add_argument("--format", choices=["csv", "json"], default="csv")
+    sp.add_argument("--out", default="ck-export", help="folder to write into (default ck-export)")
+    sp = add("init", "Create ck.toml and the local history for a competition")
+    sp.add_argument("competition", help="the competition name from its URL, e.g. titanic")
+    sp.add_argument("--force", action="store_true", help="overwrite an existing ck.toml")
+    add("demo", "Try compkeeper on invented sample data (no Kaggle account needed)")
+    add("mcp", "Run the MCP server so an AI agent can use ck (needs: pip install 'compkeeper[mcp]')")
+    return p
+
+
+def _out(args, command: str, data: dict, text: str, tz: str = "UTC") -> None:
+    if args.json:
+        print(json.dumps({"schema": SCHEMA, "ok": True, "command": command, **data}, indent=2))
+    else:
+        print(text)
+
+
+def make_context(root: Path, adapter=None) -> core.Context:
+    cfg: Config = load(root)
+    return core.Context(cfg, adapter or KaggleAdapter(), Store(cfg.db_path))
+
+
+def run(args, adapter=None) -> int:
+    cmd = args.cmd
+    if cmd is None:
+        build_parser().print_help()
+        return EXIT_OK
+    if cmd == "mcp":
+        from .mcp_server import serve
+
+        serve(Path(args.dir), adapter)
+        return EXIT_OK
+    if cmd == "demo":
+        return _demo(args)
+    if cmd == "init":
+        return _init(args, adapter)
+
+    ctx = make_context(Path(args.dir), adapter)
+    tz = ctx.cfg.display_tz
+    code = EXIT_OK
+    try:
+        if cmd == "status":
+            d = core.status(ctx)
+            _out(args, cmd, d, render.status(d, tz))
+        elif cmd == "subs":
+            d = core.subs(ctx, args.sync, args.n)
+            _out(args, cmd, d, render.subs(d, tz))
+        elif cmd == "lb" and args.action == "snap":
+            d = core.lb_snap(ctx, args.depth)
+            _out(args, "lb snap", d, render.lb_snap(d, tz))
+        elif cmd == "lb":
+            d = core.lb_history(ctx, args.top)
+            _out(args, "lb history", d, render.lb_history(d, tz))
+        elif cmd == "check":
+            d = core.check_file(ctx, args.file)
+            _out(args, cmd, d, render.check(d, tz))
+            code = EXIT_OK if d["ok"] else UsageError.exit_code
+        elif cmd == "submit":
+            d = core.submit(
+                ctx, args.file, args.message, args.kernel, args.version, args.output_file, args.by, args.yes, args.again
+            )
+            _out(args, cmd, d, render.submit(d, tz))
+        elif cmd == "fill":
+            d = core.fill(ctx, args.yes, args.by)
+            _out(args, cmd, d, render.fill(d, tz))
+            if d["error"]:
+                code = d["error"]["exit"]
+        elif cmd == "log":
+            d = core.log(ctx, args.n)
+            _out(args, cmd, d, render.log(d, tz))
+        elif cmd == "export":
+            d = core.export(ctx, args.format, str(Path(args.out)))
+            _out(args, cmd, d, render.export(d, tz))
+    finally:
+        ctx.store.close()
+    return code
+
+
+def _init(args, adapter) -> int:
+    slug = args.competition.rstrip("/").split("/")[-1]
+    root = Path(args.dir).resolve()
+    cfg_path = root / "ck.toml"
+    if cfg_path.exists() and not args.force:
+        raise UsageError("ck.toml already exists here.", "Edit it, or run: ck init " + slug + " --force")
+    cfg = Config(competition=slug, root=root)
+    ctx = core.Context(cfg, adapter or KaggleAdapter(), Store(cfg.db_path))
+    try:
+        info = core.init_check(ctx)  # login + joined check happens before we write anything
+    finally:
+        ctx.store.close()
+    write_default(root, slug)
+    text = (
+        f"Ready: {info['title']} ({slug}). Daily limit: {info['daily_limit'] or 'unknown'}.\n"
+        f"Wrote {cfg_path} and {cfg.db_path}.\nNext: ck status"
+    )
+    _out(args, "init", {**info, "config": str(cfg_path), "state_db": str(cfg.db_path)}, text)
+    return EXIT_OK
+
+
+def _demo(args) -> int:
+    from .demo import build_demo
+
+    ctx = build_demo()
+    try:
+        tz = "UTC"
+        s, h, p = core.status(ctx), core.lb_history(ctx, 5), core.submit(ctx, None, "demo", "alice/demo-notebook", 1)
+        (ctx.cfg.root / "fill_queue.txt").write_text(
+            "-k alice/demo-notebook -v 1 | sample baseline\n", encoding="utf-8"
+        )
+        f = core.fill(ctx)
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "schema": SCHEMA,
+                        "ok": True,
+                        "command": "demo",
+                        "status": s,
+                        "lb_history": h,
+                        "submit_plan": p,
+                        "fill_plan": f,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print("DEMO: invented competition 'example-comp'. No Kaggle account is used.\n")
+            print("$ ck status\n" + render.status(s, tz) + "\n")
+            print("$ ck lb history --top 5\n" + render.lb_history(h, tz) + "\n")
+            print(
+                "$ ck submit -k alice/demo-notebook -v 1 -m demo     (no --yes: plan only)\n"
+                + render.submit(p, tz)
+                + "\n"
+            )
+            print("$ ck fill     (no --yes: plan only)\n" + render.fill(f, tz) + "\n")
+            print("Next: ck init <your-competition>")
+    finally:
+        ctx.store.close()
+    return EXIT_OK
+
+
+def main(argv=None, adapter=None) -> int:
+    args = None
+    try:
+        args = build_parser().parse_args(argv)
+        return run(args, adapter)
+    except CkError as e:
+        if args is not None and getattr(args, "json", False) or "--json" in (argv or sys.argv[1:]):
+            print(json.dumps({"schema": SCHEMA, "ok": False, "error": e.to_dict()}, indent=2))
+        else:
+            print(f"Error: {e.message}", file=sys.stderr)
+            if e.fix:
+                print(f"Fix: {e.fix}", file=sys.stderr)
+        return e.exit_code
+    except KeyboardInterrupt:
+        print("Stopped.", file=sys.stderr)
+        return 130
+    except Exception as e:  # never show a traceback to a first-time user
+        print(
+            f"Unexpected problem: {e}\nFix: please report it at https://github.com/James-Liebel/compkeeper/issues "
+            "(include the command you ran).",
+            file=sys.stderr,
+        )
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
