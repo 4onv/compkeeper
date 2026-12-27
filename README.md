@@ -1,19 +1,72 @@
 <!-- mcp-name: io.github.James-Liebel/compkeeper -->
 # compkeeper (`ck`)
 
+[![PyPI](https://img.shields.io/pypi/v/compkeeper)](https://pypi.org/project/compkeeper/)
+[![Python](https://img.shields.io/pypi/pyversions/compkeeper)](https://pypi.org/project/compkeeper/)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![CI](https://github.com/James-Liebel/compkeeper/actions/workflows/ci.yml/badge.svg)](https://github.com/James-Liebel/compkeeper/actions/workflows/ci.yml)
+[![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.James--Liebel%2Fcompkeeper-6f42c1)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.James-Liebel/compkeeper)
+
 **Let your AI agent run your Kaggle competition without burning your submissions.**
 
-compkeeper is a small open-source command-line tool and Python library that works with Kaggle. It has two main features:
+compkeeper is a small open-source command-line tool, Python library and MCP server that works with Kaggle. It does
+two main things.
 
-1. **Guarded submits** for you and your agent (`ck submit`, `ck fill`, MCP). It can't go over the daily limit or the
-   slots you reserve, it never sends the same thing twice, it checks your file first, it logs every submit, and it only
-   shows a plan until you say `--yes`.
-2. **The leaderboard history Kaggle doesn't keep** (`ck lb snap`, `ck lb history`). Your rank and score over time, and
+1. Guarded submits for you and your agent (`ck submit`, `ck fill`, MCP). It can't go over the daily limit or the
+   slots you reserve, it never sends the same thing twice, it checks your file first, only one ck can submit at a
+   time, it logs every submit, and it only shows a plan until you say `--yes`.
+2. The leaderboard history Kaggle doesn't keep (`ck lb snap`, `ck lb history`). Your rank and score over time, and
    the gap to #1 and #10.
 
-It also gives you the basics: `ck status` (slots left, reset time, pending scores, GPU/TPU quota), `ck subs`,
-`ck log`, `ck export`, and `ck demo`. Every command has `--json`. `ck mcp` runs an MCP server for Claude Code, Codex,
-Cursor and other agents.
+It also covers the basics: `ck status` (slots left, reset time, pending scores, GPU/TPU quota), `ck subs`, `ck log`,
+`ck export` and `ck demo`. Every command has `--json`. `ck mcp` runs an MCP server for Claude Code, Claude Desktop,
+Codex, Cursor, VS Code and other agents.
+
+## Try it in three lines
+
+```bash
+pip install compkeeper         # or skip installing: uvx compkeeper demo
+ck demo                        # invented data, no Kaggle account used, nothing sent
+ck init titanic                # then point it at a competition you joined
+```
+
+Here's the real output of `ck demo`:
+
+```text
+DEMO: invented competition 'example-comp'. No Kaggle account is used.
+
+$ ck status
+Competition: example-comp
+Submissions today: 3 of 5 used (reserve 1)
+Slots ck can use now: 1
+Daily count resets at 00:00 UTC (2026-12-28 00:00 UTC), in 21h 00m
+Scores still pending: 1
+GPU quota left: 22.5h of 30.0h   TPU: 20.0h of 20.0h   (refreshes 2026-12-29 01:00 UTC)
+Last leaderboard snapshot: 1h 00m ago
+
+$ ck lb history --top 5
+time (UTC)            rank  you       top 1     gap       top 5     gap
+2026-12-24 02:00 UTC  11    0.71      0.9       0.19      0.82      0.11
+2026-12-25 02:00 UTC  9     0.75      0.905     0.155     0.825     0.075
+2026-12-26 02:00 UTC  8     0.79      0.91      0.12      0.83      0.04
+2026-12-27 02:00 UTC  6     0.83      0.915     0.085     0.835     0.005
+gap = top score minus your score; positive means the top is higher
+
+$ ck submit -k alice/demo-notebook -v 1 -m demo     (no --yes: plan only)
+notebook alice/demo-notebook v1  ->  example-comp
+  message: demo
+  slots today: 3 of 5 used, reserve 1, 0 left after this one
+  note: Code competition: no file check.
+DRY RUN: nothing was sent.
+Add --yes (MCP: confirm=true) to send it.
+
+$ ck fill     (no --yes: plan only)
+ck fill: DRY RUN (nothing is sent without --yes). Slots usable now: 1 (3 of 5 used, reserve 1)
+  line 1  would send notebook alice/demo-notebook v1 | sample baseline
+1 would be sent. Run: ck fill --yes
+
+Next: ck init <your-competition>
+```
 
 ## Is it safe?
 
@@ -29,6 +82,104 @@ Read [SAFETY.md](SAFETY.md) for the plain-language version. In short:
 - You stay in control: `reserve = N` keeps N slots free for you; `allow_submit = false` makes ck read-only.
 - It is small and readable: about 2,200 lines of Python, standard library plus the `kaggle` and `mcp` packages (`pip install compkeeper` includes the MCP server).
 - Releases are built by GitHub Actions and published with PyPI Trusted Publishing and build provenance.
+
+## Use with Claude Code, Claude Desktop, Codex, Cursor or VS Code
+
+First set up the competition folder once:
+
+```bash
+pip install compkeeper
+kaggle auth login
+mkdir my-comp && cd my-comp && ck init titanic
+```
+
+The MCP server is `ck mcp --dir <folder>`. If you'd rather not install anything globally, `uvx compkeeper mcp --dir
+<folder>` does the same thing (needs [uv](https://docs.astral.sh/uv/)). Replace `/path/to/my-comp` below with your
+folder. On Windows, forward slashes work in JSON (`C:/Users/you/my-comp`).
+
+Claude Code:
+
+```bash
+claude mcp add compkeeper -- uvx compkeeper mcp --dir /path/to/my-comp
+# or, with pip install: claude mcp add compkeeper -- ck mcp --dir /path/to/my-comp
+```
+
+Claude Desktop (`claude_desktop_config.json`; on macOS it's in `~/Library/Application Support/Claude/`, on Windows in
+`%APPDATA%\Claude\`):
+
+```json
+{
+  "mcpServers": {
+    "compkeeper": {
+      "command": "uvx",
+      "args": ["compkeeper", "mcp", "--dir", "/path/to/my-comp"]
+    }
+  }
+}
+```
+
+Cursor (`.cursor/mcp.json` in your project, or `~/.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "compkeeper": {
+      "command": "uvx",
+      "args": ["compkeeper", "mcp", "--dir", "/path/to/my-comp"]
+    }
+  }
+}
+```
+
+VS Code (`.vscode/mcp.json` in the competition folder):
+
+```json
+{
+  "servers": {
+    "compkeeper": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["compkeeper", "mcp", "--dir", "${workspaceFolder}"]
+    }
+  }
+}
+```
+
+Codex (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.compkeeper]
+command = "uvx"
+args = ["compkeeper", "mcp", "--dir", "/path/to/my-comp"]
+```
+
+With `pip install compkeeper` instead of uv, use `"command": "ck"` and drop `"compkeeper"` from the args. Desktop
+apps sometimes don't see your shell's PATH; if the server doesn't start, put the full path to `uvx` or `ck` in
+`command`.
+
+Tools: `status`, `subs`, `lb_snap`, `lb_history`, `check_submission`, `fill_plan`, `submit`, `log`. The `submit` tool
+returns a plan unless the agent passes `confirm=true`; then it submits on its own, with the same guards as the CLI.
+Agents can also use [skills/compkeeper/SKILL.md](skills/compkeeper/SKILL.md), [AGENTS.md](AGENTS.md) and
+[llms.txt](llms.txt). To keep slots away from your agent, set `reserve = 2` in `ck.toml`; to stop all submitting,
+set `allow_submit = false`.
+
+## Why not just the kaggle CLI?
+
+compkeeper doesn't replace the official `kaggle` package. It uses it for login and for every API call, and you should
+keep using `kaggle` to download data and push notebooks. What ck adds is the part I wanted before letting an agent
+submit for me: checks before anything is sent, and a record of what happened.
+
+| | `kaggle competitions submit` | `ck submit` / MCP `submit` |
+|---|---|---|
+| Plan before sending | sends right away | shows a plan until `--yes` / `confirm=true` |
+| Slots left | Kaggle refuses once you hit the limit, but nothing stops an agent using all of today's slots | re-checks the live count right before each send and never uses the `reserve` slots you keep for yourself |
+| Same file sent twice | uses another slot | refused (keyed on the file's contents, or notebook + version) |
+| Broken file | uses a slot, then fails scoring | checked first against the sample submission: file type, columns, row count |
+| Two agents at once | both send | a lock lets only one ck submit at a time |
+| Timeout while sending | you have to guess if it went through | kept pending and matched against your Kaggle submissions list |
+| Who sent what | not recorded | `ck log`, with `--by` or the MCP client name |
+| Leaderboard over time | today's board only | `ck lb snap` + `ck lb history`, kept in a local SQLite file |
+| Agent interface | CLI text | `--json` on every command (`"schema": "ck/1"`), stable exit codes, MCP server, SKILL.md |
 
 ## 60-second quickstart
 
@@ -116,39 +267,6 @@ there, it counts as sent. If Kaggle lists no new submission at all around that t
 you retry. If some other new submission is listed there, ck keeps it pending and asks you to look (`ck subs --sync`). `ck submit --again` retries immediately. Only a clear
 refusal from Kaggle (an HTTP 4xx error, or a failed upload) makes ck retry right away. `ck log` shows unclear
 outcomes as `unclear: check ck subs --sync`.
-
-## Use with Claude Code / Codex / Cursor
-
-```bash
-pip install compkeeper
-cd my-comp && ck init titanic
-```
-
-Claude Code:
-
-```bash
-claude mcp add compkeeper -- ck mcp --dir /path/to/my-comp
-```
-
-Codex (`~/.codex/config.toml`):
-
-```toml
-[mcp_servers.compkeeper]
-command = "ck"
-args = ["mcp", "--dir", "/path/to/my-comp"]
-```
-
-Cursor (`.cursor/mcp.json`) and most other clients:
-
-```json
-{ "mcpServers": { "compkeeper": { "command": "ck", "args": ["mcp", "--dir", "/path/to/my-comp"] } } }
-```
-
-Tools: `status`, `subs`, `lb_snap`, `lb_history`, `check_submission`, `fill_plan`, `submit`, `log`. The `submit` tool
-returns a plan unless the agent passes `confirm=true`; then it submits on its own, with the same guards as the CLI.
-Agents can also use [skills/compkeeper/SKILL.md](skills/compkeeper/SKILL.md), [AGENTS.md](AGENTS.md) and
-[llms.txt](llms.txt). To keep slots away from your agent, set `reserve = 2` in `ck.toml`; to stop all submitting,
-set `allow_submit = false`.
 
 ## Settings (`ck.toml`)
 
