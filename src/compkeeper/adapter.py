@@ -108,8 +108,19 @@ class Quota:
     refresh: datetime | None
 
 
+@dataclass
+class NotebookRun:
+    """One saved version of a notebook, as Kaggle reports it."""
+
+    status: str  # complete | running | queued | error | cancelled | missing (no such version)
+    failure: str = ""  # Kaggle's failure message, if any
+    output_files: list[str] = field(default_factory=list)
+
+
 class Adapter(Protocol):
     def comp_info(self, slug: str) -> CompInfo: ...
+
+    def notebook_run(self, kernel: str, version: int) -> NotebookRun | None: ...
     def limits(self, slug: str) -> Limits: ...
     def submissions(self, slug: str, all_pages: bool = False) -> list[Submission]: ...
 
@@ -301,6 +312,40 @@ class KaggleAdapter:
             if not token:
                 break
         return out
+
+    def notebook_run(self, kernel: str, version: int) -> NotebookRun | None:
+        """Did version N of owner/notebook finish, and what files did it write? (read-only)"""
+        from kagglesdk.kernels.types.kernels_api_service import (
+            ApiGetKernelSessionStatusRequest,
+            ApiListKernelSessionOutputRequest,
+        )
+
+        owner, slug = kernel.split("/", 1)
+        req = ApiGetKernelSessionStatusRequest()
+        req.user_name, req.kernel_slug, req.version_label = owner, slug, f"v{version}"
+        try:
+            st = self._sdk(lambda k: k.kernels.kernels_api_client.get_kernel_session_status(req))
+        except ApiError as e:
+            if e.status == 404:
+                return NotebookRun("missing")
+            raise
+        name = getattr(st.status, "name", str(st.status)).lower()
+        status = {"cancel_requested": "cancelled", "cancel_acknowledged": "cancelled", "new_script": "queued"}.get(
+            name, name
+        )
+        run = NotebookRun(status, st.failure_message or "")
+        if status != "complete":
+            return run
+        token = ""
+        for _ in range(10):  # output pages
+            out = ApiListKernelSessionOutputRequest()
+            out.user_name, out.kernel_slug, out.version_label, out.page_token = owner, slug, f"v{version}", token
+            resp = self._sdk(lambda k, out=out: k.kernels.kernels_api_client.list_kernel_session_output(out))
+            run.output_files += [f.file_name for f in (resp.files or []) if f is not None and f.file_name]
+            token = resp.next_page_token
+            if not token:
+                break
+        return run
 
     def selected(self, slug: str) -> list[int]:
         """The submissions currently chosen for the final score (read-only; Kaggle has no API to choose them)."""
@@ -528,6 +573,7 @@ class FakeAdapter:
         self.pages_value: dict[str, str] = {}
         self.limits_value: Limits | None = None  # None: worked out from the seeded submissions
         self.selected_refs: list[int] = []  # the final picks chosen on Kaggle's website
+        self.notebooks: dict[tuple[str, int], NotebookRun] = {}  # (kernel, version) -> run; others: can't check
 
     @classmethod
     def from_fixture(cls, path) -> FakeAdapter:
@@ -616,6 +662,9 @@ class FakeAdapter:
 
     def selected(self, slug: str) -> list[int]:
         return list(self.selected_refs)
+
+    def notebook_run(self, kernel: str, version: int) -> NotebookRun | None:
+        return self.notebooks.get((kernel, version))
 
     def submissions(self, slug: str, all_pages: bool = False) -> list[Submission]:
         return sorted(self._subs, key=lambda s: s.date, reverse=True)

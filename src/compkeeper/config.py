@@ -21,6 +21,7 @@ class Config:
     root: Path
     reserve: int = 0
     allow_submit: bool = True
+    check_notebook: bool = True  # before a notebook submit, check the version finished and wrote the output file
     fill_queue: str = "fill_queue.txt"
     display_tz: str = "UTC"
     output_file: str = "submission.csv"  # code competitions: the file your notebook writes
@@ -57,6 +58,10 @@ fill_queue = "fill_queue.txt"
 
 # Code competitions: the file name your notebook writes (ck init fills this in from the sample submission).
 output_file = "{output_file}"
+
+# Code competitions: before a submit, check that the notebook version finished and wrote output_file.
+# Set to false only if the check is wrong for this competition.
+check_notebook = true
 
 # Only changes how times are shown. Stored times are always UTC. Example: "America/Chicago"
 display_tz = "UTC"
@@ -127,7 +132,22 @@ def load(start: Path) -> Config:
             f"allow_submit in ck.toml must be true or false without quotes, not {allow!r}.",
             "Write it like this: allow_submit = false",
         )
-    top_level = {"competition", "reserve", "allow_submit", "fill_queue", "output_file", "display_tz", "team"}
+    check_nb = data.get("check_notebook", True)
+    if not isinstance(check_nb, bool):
+        raise UsageError(
+            "check_notebook in ck.toml must be true or false without quotes.",
+            "Write it like this: check_notebook = true",
+        )
+    top_level = {
+        "competition",
+        "reserve",
+        "allow_submit",
+        "check_notebook",
+        "fill_queue",
+        "output_file",
+        "display_tz",
+        "team",
+    }
     for table in ("watch", "profile"):
         section = data.get(table)
         misplaced = [k for k in section if k in top_level] if isinstance(section, dict) else []
@@ -148,6 +168,7 @@ def load(start: Path) -> Config:
         root=root,
         reserve=reserve,
         allow_submit=allow,
+        check_notebook=check_nb,
         fill_queue=str(data.get("fill_queue", "fill_queue.txt")),
         display_tz=str(data.get("display_tz", "UTC")),
         output_file=str(data.get("output_file", "submission.csv")),

@@ -9,7 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from . import core
-from .adapter import FakeAdapter, Quota, Sample
+from .adapter import FakeAdapter, NotebookRun, Quota, Sample
 from .config import Config
 from .store import Store
 from .timeutil import utcnow
@@ -36,6 +36,8 @@ def build_demo(root: Path | None = None, reserve: int = 1) -> core.Context:
     fake = FakeAdapter(now=lambda: clock["t"], max_daily=5)
     fake.sample_value = Sample(["id", "label"], 100)
     fake.quota_value = Quota(7.5, 30.0, 0.0, 20.0, start + timedelta(days=5))
+    fake.metric = "AUC"
+    fake.notebooks[("alice/demo-notebook", 1)] = NotebookRun("complete", "", ["submission.csv"])
     cfg = Config(competition="example-comp", root=root, reserve=reserve)
     ctx = core.Context(cfg, fake, Store(cfg.db_path), now=lambda: clock["t"])
     base = 0.70

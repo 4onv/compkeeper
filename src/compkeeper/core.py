@@ -1143,11 +1143,63 @@ def _entry_from_args(file, kernel, version, output_file, message) -> queue_mod.E
 def _prepare(ctx: Context, entry: queue_mod.Entry, from_cli: bool, allow_outside: bool, refresh: bool = False) -> dict:
     """Check a file entry and remember its resolved path. Notebook entries need no check."""
     if entry.kernel:
-        return {"ok": True, "problems": [], "notes": ["Code competition: no file check."], "fix": None}
+        return check_notebook(ctx, entry)
     check = check_file(ctx, entry.file or "", from_cli, allow_outside, refresh)
     if check["ok"]:
         entry.resolved = Path(check["path"])
     return check
+
+
+def check_notebook(ctx: Context, entry: queue_mod.Entry) -> dict:
+    """The notebook commit check: before a notebook is submitted, its saved version must have finished without
+    an error and written the output file. Kaggle reruns that version on the hidden data, so a version that is
+    still running, failed, or wrote nothing would only waste a slot. Read-only."""
+    target, out_file = f"{entry.kernel} v{entry.version}", _output_file(ctx, entry)
+    prof = ctx.profile()
+    result = {"ok": True, "problems": [], "notes": [], "fix": None}
+    if prof.output_file and prof.output_file != out_file and not prof.inference_api:
+        result["notes"].append(
+            f"The competition asks for {prof.output_file}, but {out_file} will be sent. Check output_file in ck.toml."
+        )
+    if not ctx.cfg.check_notebook:
+        result["notes"].append("Notebook check turned off in ck.toml (check_notebook = false).")
+        return result
+    try:
+        run = ctx.adapter.notebook_run(entry.kernel, entry.version)
+    except CkError as e:
+        result["notes"].append(f"Could not check the notebook ({e.message}).")
+        return result
+    if run is None:
+        result["notes"].append("ck could not check this notebook version.")
+        return result
+    page = f"https://www.kaggle.com/code/{entry.kernel}"
+    if run.status == "missing":
+        problem = f"Kaggle has no version {entry.version} of the notebook {entry.kernel} (or it is not yours to see)."
+        fix = f"Check the notebook name and the version number on {page} (Save Version makes a new one)."
+    elif run.status in ("queued", "running"):
+        problem = f"Version {target} is still {run.status}. Kaggle submits a saved version only after it finishes."
+        fix = f"Wait until it finishes ({page}), then submit again. `ck watch` can't see notebooks; check the page."
+    elif run.status != "complete":
+        why = f": {run.failure.strip()[:300]}" if run.failure else ""
+        problem = f"Version {target} did not finish ({run.status}){why}."
+        fix = "Fix the error, save a new version, and submit that version number."
+    elif prof.inference_api:
+        result["notes"].append(
+            f"Version {target} finished. This competition scores through its own API, so there is no output file "
+            "to check."
+        )
+        return result
+    elif not any(f == out_file or f.endswith("/" + out_file) for f in run.output_files):
+        wrote = ", ".join(run.output_files[:8]) or "no files"
+        problem = f"Version {target} finished but did not write {out_file} (it wrote {wrote})."
+        fix = (
+            f"Make the notebook write {out_file} and save a new version, or pass -f with the name it writes "
+            "(it must be the name the competition asks for)."
+        )
+    else:
+        result["notes"].append(f"Version {target} finished and wrote {out_file}.")
+        return result
+    return {"ok": False, "problems": [problem], "notes": result["notes"], "fix": fix}
 
 
 def _key(ctx: Context, entry: queue_mod.Entry, again: bool = False) -> str:
@@ -1197,7 +1249,7 @@ def submit(
     with _submit_lock(ctx, confirm):
         check = _prepare(ctx, entry, from_cli, allow_outside)
         if not check["ok"]:
-            raise UsageError("The file failed the pre-submit check: " + " ".join(check["problems"]), check["fix"] or "")
+            raise UsageError("The pre-submit check failed: " + " ".join(check["problems"]), check["fix"] or "")
         slots = _live_slots(ctx)
         plan = {
             "competition": ctx.cfg.competition,
@@ -1255,7 +1307,7 @@ def _fill_locked(ctx: Context, confirm: bool, by: str) -> dict:
         check = _prepare(ctx, e, from_cli=False, allow_outside=False)
         key = ""
         if not check["ok"]:
-            row.update(action="skip", reason="failed file check: " + " ".join(check["problems"]))
+            row.update(action="skip", reason="failed the pre-submit check: " + " ".join(check["problems"]))
         else:
             key = _key(ctx, e)
             if ctx.store.key_state(key) is not None and ctx.store.key_state(key)["state"] == "pending":
