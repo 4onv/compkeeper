@@ -1,0 +1,45 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from compkeeper import core
+from compkeeper.adapter import FakeAdapter, Sample
+from compkeeper.config import Config, write_default
+from compkeeper.store import Store
+
+START = datetime(2026, 3, 10, 12, 0, tzinfo=UTC)
+
+
+class Env:
+    """A project folder + fake Kaggle + a clock the test can move."""
+
+    def __init__(self, root, reserve=0, allow_submit=True, max_daily=5):
+        self.root = root
+        self.clock = {"t": START}
+        self.fake = FakeAdapter(now=lambda: self.clock["t"], max_daily=max_daily)
+        self.fake.sample_value = Sample(["id", "label"], 3)
+        self.cfg = Config("example-comp", root, reserve=reserve, allow_submit=allow_submit)
+        write_default(root, "example-comp")
+        self.open()
+
+    def open(self):
+        """(Re)open the store, like a fresh process would."""
+        self.ctx = core.Context(self.cfg, self.fake, Store(self.cfg.db_path), now=lambda: self.clock["t"])
+        return self.ctx
+
+    def csv(self, name="p.csv", text="id,label\n1,0\n2,1\n3,0\n"):
+        (self.root / name).write_text(text, encoding="utf-8")
+        return str(self.root / name)
+
+    def advance(self, **kw):
+        self.clock["t"] += timedelta(**kw)
+
+
+@pytest.fixture
+def env(tmp_path):
+    return Env(tmp_path)
+
+
+@pytest.fixture
+def make_env(tmp_path):
+    return lambda **kw: Env(tmp_path, **kw)

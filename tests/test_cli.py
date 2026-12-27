@@ -1,0 +1,93 @@
+import json
+
+import pytest
+
+from compkeeper.adapter import FakeAdapter
+from compkeeper.cli import main
+from compkeeper.config import write_default
+from compkeeper.errors import ApiError
+
+
+@pytest.fixture
+def proj(tmp_path):
+    write_default(tmp_path, "example-comp")
+    (tmp_path / "p.csv").write_text("id,label\n1,0\n", encoding="utf-8")
+    fake = FakeAdapter()
+    return tmp_path, fake
+
+
+def run(proj, capsys, *args):
+    root, fake = proj
+    code = main([*args, "--dir", str(root)], adapter=fake)
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def test_json_shapes_have_schema_and_ok(proj, capsys):
+    for cmd in (["status"], ["subs"], ["lb", "history"], ["log"], ["submit", "p.csv", "-m", "m"]):
+        code, out, _ = run(proj, capsys, *cmd, "--json")
+        data = json.loads(out)
+        assert code == 0 and data["schema"] == "ck/1" and data["ok"] is True and data["command"]
+    code, out, _ = run(proj, capsys, "status", "--json")
+    assert {"used_today", "daily_limit", "slots_usable_now", "reset_utc", "pending_scores", "quota"} <= set(
+        json.loads(out)
+    )
+
+
+def test_exit_code_2_for_usage_and_missing_config(tmp_path, capsys):
+    code = main(["status", "--dir", str(tmp_path)], adapter=FakeAdapter())
+    assert code == 2 and "Fix: Run: ck init" in capsys.readouterr().err
+    assert main(["--nonsense"], adapter=FakeAdapter()) == 2
+
+
+def test_exit_code_3_when_not_joined(tmp_path, capsys):
+    code = main(["init", "example-comp", "--dir", str(tmp_path)], adapter=FakeAdapter(joined=False))
+    assert code == 3 and "Join Competition" in capsys.readouterr().err
+    assert not (tmp_path / "ck.toml").exists()  # nothing written when the check fails
+
+
+def test_init_writes_config_and_state(tmp_path, capsys):
+    assert (
+        main(
+            ["init", "https://www.kaggle.com/competitions/example-comp", "--dir", str(tmp_path)], adapter=FakeAdapter()
+        )
+        == 0
+    )
+    assert 'competition = "example-comp"' in (tmp_path / "ck.toml").read_text()
+    assert (tmp_path / ".ck" / "state.db").is_file()
+    assert main(["init", "example-comp", "--dir", str(tmp_path)], adapter=FakeAdapter()) == 2  # no overwrite
+
+
+def test_exit_code_4_when_limit_reached_and_error_json(proj, capsys):
+    root, fake = proj
+    for i in range(5):
+        fake.seed_submission(fake.now(), f"s{i}")
+    code, out, _ = run(proj, capsys, "submit", "p.csv", "-m", "m", "--yes", "--json")
+    data = json.loads(out)
+    assert code == 4 and data["ok"] is False and data["error"]["code"] == "limit" and data["error"]["fix"]
+
+
+def test_exit_code_5_when_kaggle_fails(proj, capsys):
+    _, fake = proj
+    fake.fail_next_submit = ApiError("Kaggle is down", "try later")
+    code, _, err = run(proj, capsys, "submit", "p.csv", "-m", "m", "--yes")
+    assert code == 5 and "Fix: try later" in err
+
+
+def test_submit_dry_run_then_yes(proj, capsys):
+    _, fake = proj
+    code, out, _ = run(proj, capsys, "submit", "p.csv", "-m", "m")
+    assert code == 0 and "DRY RUN" in out and fake.sent == []
+    code, out, _ = run(proj, capsys, "submit", "p.csv", "-m", "m", "--yes")
+    assert "SENT" in out and len(fake.sent) == 1
+    code, out, _ = run(proj, capsys, "log")
+    assert "sent" in out and "cli" in out
+
+
+def test_check_exit_code_and_demo_and_help(proj, capsys):
+    (proj[0] / "bad.csv").write_text("x\n1\n", encoding="utf-8")
+    proj[1].sample_value = None
+    assert run(proj, capsys, "check", "p.csv")[0] == 0
+    assert run(proj, capsys, "check", "missing.csv")[0] == 2
+    assert main(["demo"]) == 0 and "DEMO" in capsys.readouterr().out
+    assert main([]) == 0 and "Safe by default" in capsys.readouterr().out
