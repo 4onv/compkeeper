@@ -54,3 +54,21 @@ def test_mcp_submit_again_reruns_a_notebook_but_other_guards_still_apply(env):
     for _ in range(5):
         env.fake.seed_submission(env.clock["t"], "x")
     assert tools["submit"](**args, again=True)["error"]["code"] == "limit"  # the limit still applies
+
+
+def test_missing_ck_toml_returns_the_fix_instead_of_a_raw_tool_error(tmp_path):
+    from compkeeper.adapter import FakeAdapter
+
+    tools = build_tools(tmp_path, FakeAdapter())
+    for name in ("status", "log", "fill_plan"):
+        out = tools[name]()
+        assert out["ok"] is False and out["error"]["code"] == "usage"
+        assert "--dir" in out["error"]["fix"] and str(tmp_path) in out["error"]["fix"]
+
+
+def test_broken_ck_toml_keeps_its_own_fix(tmp_path):
+    from compkeeper.adapter import FakeAdapter
+
+    (tmp_path / "ck.toml").write_text("competition = \n", encoding="utf-8")
+    out = build_tools(tmp_path, FakeAdapter())["status"]()
+    assert out["ok"] is False and "not valid TOML" in out["error"]["message"]

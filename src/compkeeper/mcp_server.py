@@ -7,10 +7,12 @@ Same guards as the CLI. `submit` without confirm=true only returns the plan.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from . import SCHEMA, core
 from .cli import make_context
+from .config import find_root
 from .errors import CkError, UsageError
 
 
@@ -33,7 +35,16 @@ def build_tools(root: Path, adapter=None) -> dict:
     """The tool functions, as plain callables (also used by the tests)."""
 
     def run(command: str, fn):
-        ctx = make_context(root, adapter)
+        try:
+            ctx = make_context(root, adapter)
+        except CkError as e:  # no ck.toml, or a broken one: say where the server looked
+            error = e.to_dict()
+            if find_root(root) is None:
+                error["fix"] = (
+                    f"The MCP server looked in {root} and the folders above it. Start it with --dir set to your "
+                    "competition folder (the one with ck.toml), or create one there with: ck init <competition-name>"
+                )
+            return {"schema": SCHEMA, "ok": False, "command": command, "error": error}
         try:
             return {"schema": SCHEMA, "ok": True, "command": command, **fn(ctx)}
         except CkError as e:  # tell the agent the fix instead of crashing the server
@@ -95,7 +106,15 @@ def build_tools(root: Path, adapter=None) -> dict:
 
 
 def serve(root: Path, adapter=None) -> None:
+    """Run the stdio server until the client closes it. Only MCP messages go to stdout; notes go to stderr."""
+    root = root.resolve()
     server = _server_class()("compkeeper")
-    for fn in build_tools(root.resolve(), adapter).values():
+    for fn in build_tools(root, adapter).values():
         server.tool()(fn)
+    if find_root(root) is None:
+        print(
+            f"compkeeper: no ck.toml in {root} or above it. Tools will answer with an error until the server "
+            "is started with --dir <your competition folder>.",
+            file=sys.stderr,
+        )
     server.run()
