@@ -1,0 +1,397 @@
+# Copyright 2026 James Liebel
+# Licensed under the Apache License, Version 2.0. See LICENSE.
+"""The ONLY module that talks to the official `kaggle` package.
+
+It returns our own small dataclasses, spaces out calls, retries transient
+failures, and turns every failure into a CkError that names the fix.
+compkeeper is an independent tool that works with Kaggle; it is not made or
+endorsed by Kaggle.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import csv
+import io
+import tempfile
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Protocol
+
+from .errors import ApiError, AuthError, UsageError
+from .timeutil import as_utc, utc_day, utcnow
+
+MIN_KAGGLE_VERSION = "2.2.6"
+
+
+@dataclass
+class CompInfo:
+    slug: str
+    title: str
+    deadline: datetime | None
+    max_daily: int  # 0 if Kaggle did not say
+    joined: bool
+    code_only: bool = False  # code competition: submit a notebook, not a file
+
+
+@dataclass
+class Limits:
+    used_today: int
+    limit: int  # daily limit
+    remaining_now: int  # what Kaggle says you can still send right now
+
+
+@dataclass
+class Submission:
+    ref: int
+    date: datetime  # UTC
+    description: str
+    file_name: str
+    status: str  # "pending" | "complete" | "error"
+    public_score: float | None
+    private_score: float | None
+    team_name: str = ""
+    error: str = ""
+
+
+@dataclass
+class LbRow:
+    rank: int
+    team_name: str
+    score: float | None
+
+
+@dataclass
+class Sample:
+    """The competition's sample_submission.csv: column names and number of rows."""
+
+    columns: list[str]
+    n_rows: int
+
+
+@dataclass
+class Quota:
+    gpu_used_h: float
+    gpu_total_h: float
+    tpu_used_h: float
+    tpu_total_h: float
+    refresh: datetime | None
+
+
+class Adapter(Protocol):
+    def comp_info(self, slug: str) -> CompInfo: ...
+    def limits(self, slug: str) -> Limits: ...
+    def submissions(self, slug: str) -> list[Submission]: ...
+    def leaderboard(self, slug: str, depth: int) -> list[LbRow]: ...
+    def quota(self) -> Quota | None: ...
+    def sample(self, slug: str) -> Sample | None: ...
+    def submit_file(self, slug: str, path: str, message: str) -> int | None: ...
+    def submit_code(self, slug: str, kernel: str, version: int, file_name: str, message: str) -> int | None: ...
+
+
+def _score(text) -> float | None:
+    try:
+        return float(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def read_csv_shape(path: Path) -> Sample | None:
+    """Header columns and data-row count of a CSV file (None if empty)."""
+    with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:
+        reader = csv.reader(f)
+        header = next(reader, None)
+        if not header:
+            return None
+        return Sample([h.strip() for h in header], sum(1 for row in reader if row))
+
+
+def rank_rows(rows: list[tuple[str, float | None]]) -> list[LbRow]:
+    """Rank rows already in leaderboard order; equal scores share a rank."""
+    out: list[LbRow] = []
+    for i, (name, score) in enumerate(rows):
+        if out and score is not None and out[-1].score == score:
+            rank = out[-1].rank
+        else:
+            rank = i + 1
+        out.append(LbRow(rank, name, score))
+    return out
+
+
+class KaggleAdapter:
+    """Real adapter. Imports `kaggle` lazily so the rest works without it."""
+
+    def __init__(self, min_interval: float = 0.7, retries: int = 3):
+        self.min_interval = min_interval
+        self.retries = retries
+        self._last_call = 0.0
+        self._api = None
+
+    # -- plumbing ---------------------------------------------------------
+    def _client(self):
+        if self._api is None:
+            try:
+                from kaggle.api.kaggle_api_extended import KaggleApi
+            except ImportError as e:
+                raise UsageError(
+                    "The official 'kaggle' package is not installed.",
+                    f'Run: pip install "kaggle>={MIN_KAGGLE_VERSION}"',
+                ) from e
+            api = KaggleApi()
+            try:
+                api.authenticate()
+            except BaseException as e:  # kaggle may call sys.exit when it has no credentials
+                if isinstance(e, KeyboardInterrupt):
+                    raise
+                raise AuthError(
+                    "Kaggle credentials were not found or were rejected.",
+                    "Run: kaggle auth login (or set KAGGLE_API_TOKEN), then try again.",
+                ) from e
+            self._api = api
+        return self._api
+
+    def _call(self, func, *args, **kwargs):
+        """Run one Kaggle call: wait the minimum interval, retry transient errors."""
+        delay = 1.0
+        for attempt in range(self.retries + 1):
+            wait = self.min_interval - (time.monotonic() - self._last_call)
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                return func(*args, **kwargs)
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except Exception as e:
+                self._last_call = time.monotonic()
+                status = _http_status(e)
+                transient = status is None or status == 429 or status >= 500
+                if transient and attempt < self.retries:
+                    time.sleep(delay)
+                    delay *= 2
+                    continue
+                raise _translate(e, status) from e
+            finally:
+                self._last_call = time.monotonic()
+        raise ApiError("Kaggle did not answer.", "Try again in a minute.")  # pragma: no cover
+
+    # -- reads ------------------------------------------------------------
+    def comp_info(self, slug: str) -> CompInfo:
+        api = self._client()
+        resp = self._call(api.competitions_list, search=slug, group="all", category="all", page_size=20)
+        for c in (resp.competitions if resp else None) or []:
+            if (c.ref or "").rstrip("/").split("/")[-1] == slug:
+                return CompInfo(
+                    slug=slug,
+                    title=c.title or slug,
+                    deadline=as_utc(c.deadline) if c.deadline else None,
+                    max_daily=int(c.max_daily_submissions or 0),
+                    joined=bool(c.user_has_entered),
+                    code_only=bool(c.is_kernels_submissions_only),
+                )
+        raise UsageError(
+            f"Kaggle has no competition called '{slug}'.",
+            "Check the name in the competition URL (kaggle.com/competitions/<name>).",
+        )
+
+    def limits(self, slug: str) -> Limits:
+        api = self._client()
+        lim = self._call(api.competition_get_submission_limits, slug)
+        info = self.comp_info(slug)
+        limit = info.max_daily or (lim.num_today + lim.num_allowed_now)
+        return Limits(int(lim.num_today), int(limit), int(lim.num_allowed_now))
+
+    def submissions(self, slug: str) -> list[Submission]:
+        api = self._client()
+        raw = self._call(api.competition_submissions, slug, page_size=100) or []
+        out = []
+        for s in raw:
+            if s is None:
+                continue
+            status = getattr(s.status, "name", str(s.status)).lower()
+            out.append(
+                Submission(
+                    ref=int(s.ref),
+                    date=as_utc(s.date),
+                    description=s.description or "",
+                    file_name=s.file_name or "",
+                    status=status if status in ("pending", "complete", "error") else "pending",
+                    public_score=_score(s.public_score),
+                    private_score=_score(s.private_score),
+                    team_name=s.team_name or "",
+                    error=s.error_description or "",
+                )
+            )
+        out.sort(key=lambda x: x.date, reverse=True)
+        return out
+
+    def leaderboard(self, slug: str, depth: int) -> list[LbRow]:
+        api = self._client()
+        with contextlib.redirect_stdout(io.StringIO()):  # kaggle prints a page-token line
+            raw = self._call(api.competition_leaderboard_view, slug, page_size=depth, public=True) or []
+        return rank_rows([(r.team_name or "", _score(r.score)) for r in raw if r is not None])[:depth]
+
+    def quota(self) -> Quota | None:
+        api = self._client()
+        try:
+            q = self._call(api.quota_view)
+        except ApiError:
+            return None  # quota is nice-to-have; never fail status over it
+
+        def hours(x):
+            return x.total_seconds() / 3600 if x is not None else 0.0
+
+        gpu, tpu = q.gpu_quota, q.tpu_quota
+        return Quota(
+            hours(gpu.time_used) if gpu else 0.0,
+            hours(gpu.total_time_allowed) if gpu else 0.0,
+            hours(tpu.time_used) if tpu else 0.0,
+            hours(tpu.total_time_allowed) if tpu else 0.0,
+            as_utc(q.quota_refresh_time) if q.quota_refresh_time else None,
+        )
+
+    def sample(self, slug: str) -> Sample | None:
+        """Download sample_submission.csv (read-only) and read its header and row count."""
+        api = self._client()
+        listing = self._call(api.competition_list_files, slug, page_size=200)
+        names = [f.name for f in (listing.files or [])]
+        wanted = next(
+            (n for n in names if n.lower().startswith("sample_submission") and n.lower().endswith(".csv")), None
+        )
+        if wanted is None:
+            return None
+        with tempfile.TemporaryDirectory() as tmp:
+            self._call(api.competition_download_file, slug, wanted, tmp, True, True, True)
+            path = next(Path(tmp).rglob(Path(wanted).name), None)
+            return read_csv_shape(path) if path else None
+
+    # -- writes (only called after every guard has passed) -----------------
+    def submit_file(self, slug: str, path: str, message: str) -> int | None:
+        api = self._client()
+        resp = self._call_once(api.competition_submit, path, message, slug, True)
+        return _ref_or_raise(resp)
+
+    def submit_code(self, slug: str, kernel: str, version: int, file_name: str, message: str) -> int | None:
+        api = self._client()
+        resp = self._call_once(api.competition_submit_code, file_name, message, slug, kernel, version, True)
+        return _ref_or_raise(resp)
+
+    def _call_once(self, func, *args):
+        """Writes are never retried automatically: a retry could double-submit."""
+        saved, self.retries = self.retries, 0
+        try:
+            return self._call(func, *args)
+        finally:
+            self.retries = saved
+
+
+def _ref_or_raise(resp) -> int | None:
+    msg = getattr(resp, "message", "") or ""
+    if "fail" in msg.lower() or "error" in msg.lower():
+        raise ApiError(f"Kaggle did not accept the submission: {msg}", "Check the file/notebook and run: ck status")
+    ref = getattr(resp, "ref", None)
+    return int(ref) if ref else None
+
+
+def _http_status(e: Exception) -> int | None:
+    resp = getattr(e, "response", None)
+    return getattr(resp, "status_code", None) if resp is not None else None
+
+
+def _translate(e: Exception, status: int | None):
+    if status in (401, 403):
+        return AuthError(
+            "Kaggle refused the request (not logged in, or you have not joined this competition).",
+            "Run: kaggle auth login. Then accept the rules on the competition page.",
+        )
+    if status == 404:
+        return ApiError(
+            "Kaggle could not find that competition or notebook.",
+            "Check the names, and that the competition still accepts submissions.",
+        )
+    if status == 429:
+        return ApiError("Kaggle says too many requests.", "Wait a few minutes, then try again.")
+    return ApiError(
+        f"Could not reach Kaggle: {str(e)[:200]}", "Check your internet connection and try again in a minute."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Fake adapter: used by the tests and by `ck demo`. No network.
+# ---------------------------------------------------------------------------
+class FakeAdapter:
+    def __init__(self, now=None, max_daily: int = 5, joined: bool = True, team: str = "You"):
+        self.now = now or utcnow
+        self.max_daily = max_daily
+        self.joined = joined
+        self.team = team
+        self._subs: list[Submission] = []
+        self.lb: list[tuple[str, float | None]] = []
+        self.quota_value: Quota | None = None
+        self.sample_value: Sample | None = None
+        self.code_only = False
+        self.sent: list[dict] = []  # every write call, for assertions
+        self.next_ref = 1000
+        self.fail_next_submit: Exception | None = None
+        self.crash_after_submit = False  # simulate a crash right after Kaggle accepted
+
+    def seed_submission(self, when: datetime, description="seed", status="complete", score=0.5, file_name="s.csv"):
+        self.next_ref += 1
+        self._subs.append(
+            Submission(self.next_ref, as_utc(when), description, file_name, status, score, None, self.team)
+        )
+
+    def comp_info(self, slug: str) -> CompInfo:
+        return CompInfo(
+            slug, "Example Competition", self.now() + timedelta(days=30), self.max_daily, self.joined, self.code_only
+        )
+
+    def _used_today(self) -> int:
+        today = utc_day(self.now())
+        return sum(1 for s in self._subs if utc_day(s.date) == today)
+
+    def limits(self, slug: str) -> Limits:
+        used = self._used_today()
+        return Limits(used, self.max_daily, max(0, self.max_daily - used))
+
+    def submissions(self, slug: str) -> list[Submission]:
+        return sorted(self._subs, key=lambda s: s.date, reverse=True)
+
+    def leaderboard(self, slug: str, depth: int) -> list[LbRow]:
+        return rank_rows(self.lb)[:depth]
+
+    def quota(self) -> Quota | None:
+        return self.quota_value
+
+    def sample(self, slug: str) -> Sample | None:
+        return self.sample_value
+
+    def _accept(self, kind: str, message: str, extra: dict) -> int:
+        if self.fail_next_submit is not None:
+            err, self.fail_next_submit = self.fail_next_submit, None
+            raise err
+        self.next_ref += 1
+        self.sent.append({"kind": kind, "message": message, **extra})
+        self._subs.append(
+            Submission(
+                self.next_ref,
+                as_utc(self.now()),
+                message,
+                extra.get("file", "submission.csv"),
+                "pending",
+                None,
+                None,
+                self.team,
+            )
+        )
+        if self.crash_after_submit:
+            self.crash_after_submit = False
+            raise SystemExit("simulated crash after Kaggle accepted the submission")
+        return self.next_ref
+
+    def submit_file(self, slug: str, path: str, message: str) -> int | None:
+        return self._accept("file", message, {"file": path})
+
+    def submit_code(self, slug: str, kernel: str, version: int, file_name: str, message: str) -> int | None:
+        return self._accept("code", message, {"kernel": kernel, "version": version, "file": file_name})
