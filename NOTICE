@@ -1,0 +1,7 @@
+compkeeper
+Copyright 2026 James Liebel
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+compkeeper is an independent open-source tool that works with Kaggle through the
+official `kaggle` Python package. It is not made, endorsed or supported by Kaggle.
