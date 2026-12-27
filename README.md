@@ -6,6 +6,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![CI](https://github.com/James-Liebel/compkeeper/actions/workflows/ci.yml/badge.svg)](https://github.com/James-Liebel/compkeeper/actions/workflows/ci.yml)
 [![MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.James--Liebel%2Fcompkeeper-6f42c1)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.James-Liebel/compkeeper)
+[![compkeeper on Glama](https://glama.ai/mcp/servers/James-Liebel/compkeeper/badges/score.svg)](https://glama.ai/mcp/servers/James-Liebel/compkeeper)
 
 **Let your AI agent run your Kaggle competition without burning your submissions.**
 
@@ -162,6 +163,12 @@ returns a plan unless the agent passes `confirm=true`; then it submits on its ow
 Agents can also use [skills/compkeeper/SKILL.md](skills/compkeeper/SKILL.md), [AGENTS.md](AGENTS.md) and
 [llms.txt](llms.txt). To keep slots away from your agent, set `reserve = 2` in `ck.toml`; to stop all submitting,
 set `allow_submit = false`.
+
+## Try it on Glama
+
+compkeeper is listed on [Glama](https://glama.ai/mcp/servers/James-Liebel/compkeeper). On that page you can look at
+the tools ck gives an agent and their quality score, and try the server in your browser with the
+[MCP Inspector](https://glama.ai/mcp/inspector) before you install anything.
 
 ## Why not just the kaggle CLI?
 
