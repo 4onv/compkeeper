@@ -298,12 +298,18 @@ Notifications and several competitions in one project are on the list too. See [
 planned and what isn't. If you want something else, [open an issue](https://github.com/James-Liebel/compkeeper/issues/new/choose)
 and tell me what you were trying to do.
 
-## Development
+## Contributing
+
+Help is welcome, and you don't need a Kaggle account to work on ck: the tests and `ck demo` run on invented data.
+Issues labelled [good first issue](https://github.com/James-Liebel/compkeeper/labels/good%20first%20issue) are a
+good place to start, and [CONTRIBUTING.md](CONTRIBUTING.md) has a five-minute setup, how to add a command and the
+pull request checklist.
 
 ```bash
+git clone https://github.com/James-Liebel/compkeeper && cd compkeeper
 pip install -e . pytest ruff
 pytest && ruff check .
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [ROADMAP.md](ROADMAP.md). Licensed under Apache-2.0.
+Please follow the [Code of Conduct](CODE_OF_CONDUCT.md). Licensed under Apache-2.0.
 compkeeper is an independent tool that works with Kaggle; it is not made or endorsed by Kaggle.
