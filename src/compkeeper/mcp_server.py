@@ -1,0 +1,89 @@
+# Copyright 2026 James Liebel
+# Licensed under the Apache License, Version 2.0. See LICENSE.
+"""MCP server (stdio): lets an AI agent use ck. Needs `pip install "compkeeper[mcp]"`.
+
+Same guards as the CLI. `submit` without confirm=true only returns the plan.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from . import SCHEMA, core
+from .cli import make_context
+from .errors import CkError, UsageError
+
+
+def _server_class():
+    try:  # mcp 2.x
+        from mcp.server.mcpserver import MCPServer
+
+        return MCPServer
+    except ImportError:
+        pass
+    try:  # mcp 1.x
+        from mcp.server.fastmcp import FastMCP
+
+        return FastMCP
+    except ImportError as e:
+        raise UsageError("The MCP server needs the 'mcp' package.", "Run: pip install 'compkeeper[mcp]'") from e
+
+
+def build_tools(root: Path, adapter=None) -> dict:
+    """The tool functions, as plain callables (also used by the tests)."""
+
+    def run(command: str, fn):
+        ctx = make_context(root, adapter)
+        try:
+            return {"schema": SCHEMA, "ok": True, "command": command, **fn(ctx)}
+        except CkError as e:  # tell the agent the fix instead of crashing the server
+            return {"schema": SCHEMA, "ok": False, "command": command, "error": e.to_dict()}
+        finally:
+            ctx.store.close()
+
+    def status() -> dict:
+        """Slots used/left today, reset time, pending scores, GPU/TPU quota."""
+        return run("status", core.status)
+
+    def subs(sync: bool = False) -> dict:
+        """List recent submissions and scores. sync=true also records new scores in the history."""
+        return run("subs", lambda c: core.subs(c, sync))
+
+    def lb_snap(depth: int = 100) -> dict:
+        """Save a leaderboard snapshot now (history Kaggle does not keep)."""
+        return run("lb snap", lambda c: core.lb_snap(c, depth))
+
+    def lb_history(top: int = 10) -> dict:
+        """Your rank/score over time and the gap to #1 and #top."""
+        return run("lb history", lambda c: core.lb_history(c, top))
+
+    def check_submission(file: str) -> dict:
+        """Check a CSV against the competition's sample submission. Sends nothing."""
+        return run("check", lambda c: core.check_file(c, file))
+
+    def fill_plan() -> dict:
+        """What `ck fill` would send today from the queue file. Sends nothing."""
+        return run("fill plan", lambda c: core.fill(c, confirm=False))
+
+    def submit(
+        message: str, file: str = "", kernel: str = "", version: int = 0, confirm: bool = False, by: str = "mcp-agent"
+    ) -> dict:
+        """Submit once, safely. Without confirm=true it returns the plan only. With confirm=true it sends,
+        after re-checking the live daily limit, the reserve, the file and that it was not sent before."""
+        return run(
+            "submit",
+            lambda c: core.submit(c, file or None, message, kernel or None, version or None, None, by, confirm),
+        )
+
+    def log(limit: int = 20) -> dict:
+        """Who submitted what and when, with the result."""
+        return run("log", lambda c: core.log(c, limit))
+
+    return {f.__name__: f for f in (status, subs, lb_snap, lb_history, check_submission, fill_plan, submit, log)}
+
+
+def serve(root: Path, adapter=None) -> None:
+    server = _server_class()("compkeeper")
+    for fn in build_tools(root.resolve(), adapter).values():
+        server.tool()(fn)
+    server.run()
