@@ -35,10 +35,12 @@ ck init <competition-name>      # name from the competition URL; must be joined
    `daily ` prefix lets it go out again each UTC day; lines starting with `#` are comments.
 7. `ck log --json`: audit who sent what and when.
 
+Re-running the same notebook version is a new submission (scores vary by host): use `--again` / `again=true`, or a `daily` queue line.
+
 ## MCP tools (`ck mcp`)
 
 `status`, `subs`, `lb_snap`, `lb_history`, `check_submission`, `fill_plan`, `submit`, `log`. Call `submit` without
-`confirm` to get the plan; call it again with `confirm=true` to send. Pass `by` with your agent name.
+`confirm` to get the plan; call it again with `confirm=true` to send. Pass `by` with your agent name. `again=true` re-runs content that was already sent; every other guard still applies.
 
 ## Rules for agents
 

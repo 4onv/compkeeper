@@ -43,3 +43,14 @@ def test_mcp_cannot_submit_when_allow_submit_false(make_env):
     )
     out = build_tools(env.root, env.fake)["submit"](message="m", file=env.csv(), confirm=True)
     assert out["ok"] is False and "allow_submit" in out["error"]["fix"] and env.fake.sent == []
+
+
+def test_mcp_submit_again_reruns_a_notebook_but_other_guards_still_apply(env):
+    tools = build_tools(env.root, env.fake)
+    args = {"message": "m", "kernel": "alice/nb", "version": 1, "confirm": True}
+    assert tools["submit"](**args)["result"] == "sent"
+    assert tools["submit"](**args)["result"] == "skipped"
+    assert tools["submit"](**args, again=True)["result"] == "sent"
+    for _ in range(5):
+        env.fake.seed_submission(env.clock["t"], "x")
+    assert tools["submit"](**args, again=True)["error"]["code"] == "limit"  # the limit still applies

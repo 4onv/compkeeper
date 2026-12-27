@@ -74,13 +74,17 @@ def build_tools(root: Path, adapter=None) -> dict:
         output_file: str = "",
         confirm: bool = False,
         by: str = "mcp-agent",
+        again: bool = False,
     ) -> dict:
         """Submit once, safely. Without confirm=true it returns the plan only. With confirm=true it sends,
         after re-checking the live daily limit, the reserve, the file and that it was not sent before.
-        The file must be inside the project folder. For code competitions pass kernel and version (1 or more)."""
+        The file must be inside the project folder. For code competitions pass kernel and version (1 or more).
+        Re-running the same notebook version is a new submission: pass again=true. All other guards still apply."""
         return run(
             "submit",
-            lambda c: core.submit(c, file or None, message, kernel or None, version, output_file or None, by, confirm),
+            lambda c: core.submit(
+                c, file or None, message, kernel or None, version, output_file or None, by, confirm, again
+            ),
         )
 
     def log(limit: int = 20) -> dict:

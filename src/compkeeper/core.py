@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import uuid
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -267,7 +268,7 @@ def lb_history(ctx: Context, top: int = 10) -> dict:
 # ---------------------------------------------------------------------------
 CREDENTIAL_NAMES = {"kaggle.json", "access_token"}
 DEFAULT_EXTENSIONS = {".csv", ".zip", ".gz", ".parquet"}  # used when the competition has no sample file
-PENDING_TOLERANCE = timedelta(minutes=5)  # clock difference allowed when matching Kaggle's list
+PENDING_TOLERANCE = timedelta(minutes=10)  # PC-clock difference allowed when matching Kaggle's list
 PENDING_RELEASE_AFTER = timedelta(minutes=30)  # a pending submit Kaggle never listed is released after this
 
 
@@ -401,7 +402,10 @@ def _limit_error(ctx: Context, used: int, limit: int) -> LimitError:
 
 
 def _settle(ctx: Context, key: str, listed: list[Submission] | None = None) -> str:
-    """Resolve a pending key against Kaggle's list. Returns: none, sent, failed, waiting."""
+    """Resolve a pending key against Kaggle's list.
+
+    Returns: none, sent, failed (Kaggle never took it), waiting (too early to tell), or check (a human must look).
+    """
     row = ctx.store.key_state(key)
     if row is None:
         return "none"
@@ -410,23 +414,45 @@ def _settle(ctx: Context, key: str, listed: list[Submission] | None = None) -> s
     created = _parse(row["created_utc"])
     if listed is None:
         listed = ctx.adapter.submissions(ctx.cfg.competition)
-    for s in listed:
-        if s.description == row["message"] and s.date >= created - PENDING_TOLERANCE:
-            ctx.store.set_key(key, "sent", iso(ctx.now()), s.ref)
-            return "sent"
-    if ctx.now() - created > PENDING_RELEASE_AFTER:  # Kaggle never listed it: it did not go through
-        ctx.store.set_key(key, "failed", iso(ctx.now()))
+    message = (row["message"] or "").strip()
+    taken = {r["ref"] for r in ctx.store.db.execute("SELECT ref FROM submit_keys WHERE ref IS NOT NULL")}
+    near = [s for s in listed if created - PENDING_TOLERANCE <= s.date <= created + PENDING_RELEASE_AFTER]
+    same = [s for s in near if s.description.strip() == message]
+    free = [s for s in same if s.ref not in taken]
+    if free:
+        ctx.store.set_key(key, "sent", iso(ctx.now()), free[-1].ref)  # oldest match is the earliest attempt
+        return "sent"
+    if same:  # Kaggle lists it, but another pending key with the same message already claimed that submission
         ctx.store.add_event(
-            iso(ctx.now()), "submit_unconfirmed", ctx.cfg.competition, {"message": row["message"], "key": key}, key
+            iso(ctx.now()),
+            "submit_ambiguous",
+            ctx.cfg.competition,
+            {"message": message, "key": key, "ref": same[0].ref, "error": "two attempts share one Kaggle submission"},
+            key,
         )
-        return "failed"
-    return "waiting"
+        return "check"
+    if ctx.now() - created <= PENDING_RELEASE_AFTER:
+        return "waiting"
+    if [s for s in near if s.ref not in taken]:  # some other new submission appeared: it might be this one
+        return "check"
+    ctx.store.set_key(key, "failed", iso(ctx.now()))  # Kaggle lists nothing new: it did not go through
+    ctx.store.add_event(
+        iso(ctx.now()), "submit_unconfirmed", ctx.cfg.competition, {"message": message, "key": key}, key
+    )
+    return "failed"
 
 
-def _waiting_error() -> UsageError:
+def _waiting_error(state: str) -> UsageError:
+    if state == "check":
+        return UsageError(
+            "An earlier run of this submission was interrupted, and Kaggle lists a submission around that time "
+            "that ck cannot match to it.",
+            "Run: ck subs --sync and look at the submissions near that time. If one is yours, nothing more to do. "
+            "If not, retry with --again.",
+        )
     return UsageError(
         "An earlier run of this submission stopped before Kaggle confirmed it, and Kaggle does not list it yet.",
-        "Run: ck subs --sync. If Kaggle still does not list it after 30 minutes, ck lets you retry by itself "
+        "Run: ck subs --sync. If Kaggle still lists nothing new after 30 minutes, ck lets you retry by itself "
         "(or add --again to retry right now).",
     )
 
@@ -437,8 +463,8 @@ def _send(ctx: Context, entry: queue_mod.Entry, key: str, by: str) -> dict:
     state = _settle(ctx, key)
     if state == "sent":
         return {"result": "skipped", "reason": "already_sent", "ref": st.key_state(key)["ref"]}
-    if state == "waiting":
-        raise _waiting_error()
+    if state in ("waiting", "check"):
+        raise _waiting_error(state)
     if state == "failed":
         st.drop_key(key)  # Kaggle did not accept it earlier: safe to retry
     used, limit, usable = _live_slots(ctx)  # live re-check, right before sending
@@ -480,6 +506,7 @@ def _send(ctx: Context, entry: queue_mod.Entry, key: str, by: str) -> dict:
 
 
 def _entry_from_args(file, kernel, version, output_file, message) -> queue_mod.Entry:
+    message = (message or "").strip()
     if not message:
         raise UsageError("A message is required.", 'Add: -m "what this submission is"')
     if kernel:
@@ -517,7 +544,7 @@ def _key(ctx: Context, entry: queue_mod.Entry, again: bool = False) -> str:
     if entry.daily:
         key += f":{utc_day(ctx.now())}"
     if again:
-        key += f":again-{iso(ctx.now())}"
+        key += f":again-{uuid.uuid4().hex[:8]}"
     return key
 
 
@@ -621,7 +648,7 @@ def _fill_locked(ctx: Context, confirm: bool, by: str) -> dict:
                 row.update(
                     action="skip", reason="already sent " + ("today" if e.daily else "(same content sent before)")
                 )
-            elif state == "waiting":
+            elif state in ("waiting", "check"):
                 row.update(
                     action="skip", reason="an earlier run was interrupted; run: ck subs --sync, then ck fill again"
                 )
@@ -665,21 +692,41 @@ def _fill_locked(ctx: Context, confirm: bool, by: str) -> dict:
 # ---------------------------------------------------------------------------
 # log / export
 # ---------------------------------------------------------------------------
+LOG_LABELS = {
+    "submit_sent": "sent",
+    "submit_failed": "failed",
+    "submit_refused": "refused",
+    "submit_unknown": "unclear",
+    "submit_unconfirmed": "unclear",
+    "submit_ambiguous": "unclear",
+}
+UNCLEAR_HINT = "unclear: check `ck subs --sync`"
+
+
 def log(ctx: Context, limit: int = 20) -> dict:
-    kinds = ("submit_sent", "submit_failed", "submit_refused")
-    rows = [e for e in ctx.store.events() if e["kind"] in kinds and e["competition"] == ctx.cfg.competition]
-    out = [
-        {
-            "time_utc": e["ts_utc"],
-            "result": e["kind"].replace("submit_", ""),
-            "by": e["data"].get("by"),
-            "message": e["data"].get("message"),
-            "target": e["data"].get("target"),
-            "ref": e["data"].get("ref"),
-            "detail": e["data"].get("error") or e["data"].get("reason"),
-        }
-        for e in rows
-    ]
+    rows = [e for e in ctx.store.events() if e["kind"] in LOG_LABELS and e["competition"] == ctx.cfg.competition]
+    out = []
+    for e in rows:
+        label = LOG_LABELS[e["kind"]]
+        detail = e["data"].get("error") or e["data"].get("reason")
+        if label == "unclear":
+            what = {
+                "submit_unknown": "Kaggle did not confirm it",
+                "submit_unconfirmed": "Kaggle never listed it, so ck released it for retry",
+                "submit_ambiguous": "two attempts share one Kaggle submission",
+            }[e["kind"]]
+            detail = f"{UNCLEAR_HINT} ({what})"
+        out.append(
+            {
+                "time_utc": e["ts_utc"],
+                "result": label,
+                "by": e["data"].get("by"),
+                "message": e["data"].get("message"),
+                "target": e["data"].get("target"),
+                "ref": e["data"].get("ref"),
+                "detail": detail,
+            }
+        )
     return {"competition": ctx.cfg.competition, "events": out[-limit:], "total": len(out)}
 
 

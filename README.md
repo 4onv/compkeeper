@@ -103,13 +103,17 @@ Before any file is sent, ck checks (and `ck check FILE` runs only the check):
 ck downloads `sample_submission.csv` once (read-only) and caches it in `.ck/`; use `ck check FILE --refresh` if the host
 changed it. Parquet sample files are only checked for file type in v0.1.
 
+Re-running the same notebook version is a new submission (scores vary by host): use `--again` / `again=true`, or a `daily` queue line.
+
 ### Interrupted submits
 
 If ck is stopped, or Kaggle does not answer, while sending, ck cannot be sure whether Kaggle accepted the file. It
 never guesses: the submit stays "pending", and the next `ck submit`, `ck fill` or `ck subs --sync` looks for it in your
-Kaggle submissions list (same message, within 5 minutes of the clock). If it is there, it counts as sent. If Kaggle
-still does not list it after 30 minutes, ck lets you retry. `ck submit --again` retries immediately. Only a clear
-refusal from Kaggle (for example a 4xx error) makes ck retry right away.
+Kaggle submissions list (same message, allowing a 10-minute difference between your PC clock and Kaggle's). If it is
+there, it counts as sent. If Kaggle lists no new submission at all around that time and 30 minutes have passed, ck lets
+you retry. If some other new submission is listed there, ck keeps it pending and asks you to look (`ck subs --sync`). `ck submit --again` retries immediately. Only a clear
+refusal from Kaggle (an HTTP 4xx error, or a failed upload) makes ck retry right away. `ck log` shows unclear
+outcomes as `unclear: check ck subs --sync`.
 
 ## Use with Claude Code / Codex / Cursor
 

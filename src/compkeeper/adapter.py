@@ -312,7 +312,7 @@ def _http_status(e: Exception) -> int | None:
 
 def _translate(e: Exception, status: int | None):
     """Turn a failure into a CkError. `definite` = Kaggle surely did not process it (4xx or a local error)."""
-    definite = isinstance(e, ValueError) or (status is not None and 400 <= status < 500)
+    definite = status is not None and 400 <= status < 500  # a ValueError may be a cut-short reply: not definite
     if status in (401, 403):
         return AuthError(
             "Kaggle refused the request (not logged in, or you have not joined this competition).",

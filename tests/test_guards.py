@@ -201,3 +201,13 @@ def test_message_is_required_and_code_needs_version(env):
         with pytest.raises(UsageError) as e:
             core.submit(env.ctx, None, "m", kernel=bad_kernel, version=1)
         assert "owner/notebook" in e.value.message + e.value.fix
+
+
+def test_cut_short_replies_and_value_errors_are_not_definite():
+    import json
+
+    from compkeeper.adapter import _translate
+
+    for err in (ValueError("bad"), json.JSONDecodeError("Expecting value", "", 0)):
+        assert not _translate(err, None).definite  # Kaggle may have processed the submit
+    assert _translate(Exception("x"), 422).definite  # only HTTP 4xx is definite
