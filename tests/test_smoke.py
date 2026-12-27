@@ -10,7 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_quick_start_and_mcp_stdio_session_work_for_a_new_user():
     env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), env.get("PYTHONPATH", "")])
+    extra = [os.path.abspath(x) for x in env.get("PYTHONPATH", "").split(os.pathsep) if x]  # ck runs in temp dirs
+    env["PYTHONPATH"] = os.pathsep.join([str(ROOT / "src"), *extra])
     p = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "smoke.py"), sys.executable, "-m", "compkeeper"],
         env=env,

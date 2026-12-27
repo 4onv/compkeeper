@@ -127,9 +127,14 @@ def mcp_session(ck: list[str], args: list[str], cwd: Path, env: dict) -> dict:
     if init.get("serverInfo", {}).get("name") != "compkeeper":
         fail("mcp initialize", str(init))
     s.send("notifications/initialized", notify=True)
-    names = {t["name"] for t in s.send("tools/list")["tools"]}
+    listed = s.send("tools/list")["tools"]
+    names = {t["name"] for t in listed}
     if names != TOOLS:
         fail("mcp tools/list", f"got {sorted(names)}")
+    for t in listed:
+        props = t.get("inputSchema", {}).get("properties", {})
+        if not t.get("description") or any(not p.get("description") for p in props.values()):
+            fail("mcp tools/list", f"tool {t['name']} or one of its parameters has no description")
     status = s.call("status")
     code = s.close()
     if code != 0:

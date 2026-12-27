@@ -72,3 +72,38 @@ def test_broken_ck_toml_keeps_its_own_fix(tmp_path):
     (tmp_path / "ck.toml").write_text("competition = \n", encoding="utf-8")
     out = build_tools(tmp_path, FakeAdapter())["status"]()
     assert out["ok"] is False and "not valid TOML" in out["error"]["message"]
+
+
+def _listed_tools():
+    """The tools as an MCP client sees them, from the real server class (mcp 1.x or 2.x)."""
+    import asyncio
+
+    from compkeeper.mcp_server import build_server
+
+    tools = asyncio.run(build_server(Path(".")).list_tools())
+    return [t.model_dump(by_alias=True) for t in tools]
+
+
+def test_every_tool_and_parameter_is_documented_for_agents():
+    tools = _listed_tools()
+    assert len(tools) == 8
+    for t in tools:
+        doc = t["description"] or ""
+        assert len(doc) > 150 and "Example:" in doc and '"schema": "ck/1"' in doc, t["name"]
+        assert t["annotations"]["title"] and t["annotations"]["destructiveHint"] is False
+        for name, prop in t["inputSchema"].get("properties", {}).items():
+            assert len(prop.get("description", "")) > 15, f"{t['name']}.{name} has no description"
+    by_name = {t["name"]: t for t in tools}
+    assert by_name["submit"]["annotations"]["readOnlyHint"] is False
+    assert "confirm=true" in by_name["submit"]["description"] and "reserve" in by_name["submit"]["description"]
+    assert all(by_name[n]["annotations"]["readOnlyHint"] for n in ("status", "subs", "lb_history", "log"))
+
+
+def test_every_mcp_tool_matches_a_cli_command():
+    from compkeeper.adapter import FakeAdapter
+    from compkeeper.cli import COMMANDS
+    from compkeeper.mcp_server import CLI_COMMAND, HINTS
+
+    tools = build_tools(Path("."), FakeAdapter())
+    assert set(tools) == set(CLI_COMMAND) == set(HINTS)
+    assert set(CLI_COMMAND.values()) <= set(COMMANDS)

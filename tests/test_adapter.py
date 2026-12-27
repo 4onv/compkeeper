@@ -103,3 +103,13 @@ def test_kaggle_exit_without_login_does_not_close_stdin(fake_kaggle, monkeypatch
     with pytest.raises(AuthError):
         KaggleAdapter()._client()
     assert sys.stdin is stdin and not stdin.closed
+
+
+def test_both_adapters_implement_the_adapter_interface():
+    from compkeeper.adapter import Adapter, FakeAdapter
+
+    wanted = {n for n in vars(Adapter) if not n.startswith("_")}
+    assert wanted, "the Adapter protocol lists no methods"
+    for cls in (KaggleAdapter, FakeAdapter):
+        missing = {n for n in wanted if not callable(getattr(cls, n, None))}
+        assert not missing, f"{cls.__name__} is missing {missing}"
