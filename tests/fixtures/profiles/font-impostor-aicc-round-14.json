@@ -1,0 +1,78 @@
+{
+ "slug": "font-impostor-aicc-round-14",
+ "about": "Public Kaggle competition metadata read on 2026-12-27 with read-only API calls: competition details, data file names, the first and last leaderboard rows, and the page sentences ck reads. Team names are replaced with team_NN (host rows that carry a file name are kept). Limits and submissions are invented in the shapes Kaggle returns; they are nobody's real submissions.",
+ "competition": {
+  "title": "Font Impostor | AICC Round 14",
+  "deadline": "2026-12-28T09:00:00Z",
+  "merger_deadline": "2026-12-28T09:00:00Z",
+  "entry_deadline": null,
+  "max_daily": 60,
+  "team_size": 1,
+  "metric": "metric_template 83abde",
+  "code_only": false,
+  "submissions_disabled": false,
+  "tags": [
+   "custom metric"
+  ]
+ },
+ "files": [
+  "sample_submission.csv",
+  "test.csv",
+  "test_images.npz",
+  "train.csv",
+  "train_images.npz"
+ ],
+ "pages": {},
+ "leaderboard": [
+  [
+   "reference.csv",
+   0.9187
+  ],
+  [
+   "team_01",
+   0.70155
+  ],
+  [
+   "team_02",
+   0.54565
+  ],
+  [
+   "team_03",
+   0.18708
+  ],
+  [
+   "team_04",
+   0.17483
+  ]
+ ],
+ "now": "2026-12-27T12:00:00Z",
+ "limits": {
+  "used_today": 3,
+  "remaining_now": 57
+ },
+ "submissions": [
+  {
+   "ref": 9901,
+   "date": "2026-12-27T08:00:00Z",
+   "description": "cnn v1",
+   "file_name": "submission.csv",
+   "status": "complete",
+   "public_score": 0.31,
+   "private_score": null,
+   "error": ""
+  }
+ ],
+ "expect": {
+  "kind": "file",
+  "direction": "higher",
+  "picks": 2,
+  "sample": "sample_submission.csv",
+  "daily_limit": 60,
+  "team_size": 1,
+  "benchmark_rows": 1,
+  "source": {
+   "direction": "leaderboard",
+   "picks": "default"
+  }
+ }
+}

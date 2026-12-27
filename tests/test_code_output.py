@@ -30,7 +30,7 @@ def test_init_keeps_submission_csv_when_the_sample_is_unknown_or_unreadable(tmp_
     assert main(["init", "example-comp", "--dir", str(tmp_path / "a")], adapter=fake) == 0
     assert load(tmp_path / "a").output_file == "submission.csv"
     broken = FakeAdapter()
-    broken.sample_extension = lambda slug: (_ for _ in ()).throw(ApiError("down", "later"))
+    broken.data_files = lambda slug: (_ for _ in ()).throw(ApiError("down", "later"))
     (tmp_path / "b").mkdir()
     assert main(["init", "example-comp", "--dir", str(tmp_path / "b")], adapter=broken) == 0
     assert load(tmp_path / "b").output_file == "submission.csv"

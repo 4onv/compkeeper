@@ -86,7 +86,9 @@ def _listed_tools():
 
 def test_every_tool_and_parameter_is_documented_for_agents():
     tools = _listed_tools()
-    assert len(tools) == 8
+    from compkeeper.mcp_server import CLI_COMMAND
+
+    assert len(tools) == len(CLI_COMMAND)
     for t in tools:
         doc = t["description"] or ""
         assert len(doc) > 150 and "Example:" in doc and '"schema": "ck/1"' in doc, t["name"]
@@ -96,7 +98,7 @@ def test_every_tool_and_parameter_is_documented_for_agents():
     by_name = {t["name"]: t for t in tools}
     assert by_name["submit"]["annotations"]["readOnlyHint"] is False
     assert "confirm=true" in by_name["submit"]["description"] and "reserve" in by_name["submit"]["description"]
-    assert all(by_name[n]["annotations"]["readOnlyHint"] for n in ("status", "subs", "lb_history", "log"))
+    assert all(by_name[n]["annotations"]["readOnlyHint"] for n in ("status", "profile", "subs", "lb_history", "log"))
 
 
 def test_every_mcp_tool_matches_a_cli_command():

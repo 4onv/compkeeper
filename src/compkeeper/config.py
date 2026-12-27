@@ -5,10 +5,11 @@
 from __future__ import annotations
 
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .errors import UsageError
+from .profile import check_overrides
 
 CONFIG_NAME = "ck.toml"
 STATE_DIR = ".ck"
@@ -24,6 +25,7 @@ class Config:
     display_tz: str = "UTC"
     output_file: str = "submission.csv"  # code competitions: the file your notebook writes
     team: str = ""  # optional: your team name on the leaderboard (auto-detected if empty)
+    profile: dict = field(default_factory=dict)  # [profile]: overrides for what ck detected (see `ck profile`)
 
     @property
     def state_dir(self) -> Path:
@@ -56,6 +58,14 @@ output_file = "{output_file}"
 
 # Only changes how times are shown. Stored times are always UTC. Example: "America/Chicago"
 display_tz = "UTC"
+
+# ck reads the competition's rules itself (see them with: ck profile). Uncomment a line only to correct it.
+[profile]
+# direction = "lower"          # higher or lower scores are better
+# picks = 1                    # how many final submissions you may select
+# sample = "sample_submission.csv"   # which sample file applies, when there are several
+# file_types = [".csv", ".zip"]      # file endings Kaggle accepts here
+# kind = "simulation"          # file, notebook, simulation or no_leaderboard
 """
 
 
@@ -95,6 +105,21 @@ def load(start: Path) -> Config:
             f"allow_submit in ck.toml must be true or false without quotes, not {allow!r}.",
             "Write it like this: allow_submit = false",
         )
+    top_level = {"competition", "reserve", "allow_submit", "fill_queue", "output_file", "display_tz", "team"}
+    misplaced = (
+        [k for k in (data.get("profile") or {}) if k in top_level] if isinstance(data.get("profile"), dict) else []
+    )
+    if misplaced:
+        raise UsageError(
+            f"'{misplaced[0]}' in ck.toml is inside the [profile] table, so ck can't see it.",
+            f"Move the {misplaced[0]} line above the [profile] line.",
+        )
+    try:
+        overrides = check_overrides(data.get("profile", {}))
+    except ValueError as e:
+        raise UsageError(
+            str(e), "Fix the [profile] table in ck.toml. `ck profile` shows what each setting does."
+        ) from e
     return Config(
         competition=comp,
         root=root,
@@ -104,4 +129,5 @@ def load(start: Path) -> Config:
         display_tz=str(data.get("display_tz", "UTC")),
         output_file=str(data.get("output_file", "submission.csv")),
         team=str(data.get("team", "")),
+        profile=overrides,
     )

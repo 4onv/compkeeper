@@ -70,6 +70,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--allow-outside", action="store_true", help="allow a file outside the project folder")
 
     add("status", "Slots left today, reset time, pending scores, GPU/TPU quota")
+    sp = add("profile", "This competition's rules as ck sees them, where each came from, and how to correct them")
+    sp.add_argument("--refresh", action="store_true", help="read the rules from Kaggle again (read-only)")
     sp = add("subs", "List your submissions and scores")
     sp.add_argument("--sync", action="store_true", help="also record newly scored submissions in the history")
     sp.add_argument("-n", type=int, default=20, help="how many to show (default 20)")
@@ -109,6 +111,7 @@ def make_context(root: Path, adapter=None) -> core.Context:
 # a render function, a row here and a subparser in build_parser() (see ARCHITECTURE.md).
 COMMANDS = {
     "status": (lambda ctx, a: core.status(ctx), render.status),
+    "profile": (lambda ctx, a: core.profile(ctx, a.refresh), render.profile),
     "subs": (lambda ctx, a: core.subs(ctx, a.sync, a.n), render.subs),
     "lb snap": (lambda ctx, a: core.lb_snap(ctx, a.depth), render.lb_snap),
     "lb history": (lambda ctx, a: core.lb_history(ctx, a.top), render.lb_history),
@@ -178,11 +181,16 @@ def _init(args, adapter) -> int:
     finally:
         ctx.store.close()
     write_default(root, slug, info["output_file"])
+    p = info["profile"]
     text = (
         f"Ready: {info['title']} ({slug}). Daily limit: {info['daily_limit'] or 'unknown'}.\n"
+        f"Kind: {render.KIND_LABELS.get(p['kind'], p['kind'])}. Scores: {render.DIRECTION_LABELS[p['direction']]}. "
+        f"Final picks: {p['picks']}.\n"
         f"Wrote {cfg_path} and {cfg.db_path}"
         + (f" (notebook output file: {info['output_file']})" if info["code_competition"] else "")
-        + ".\nNext: ck status"
+        + ".\n"
+        + "".join(f"Note: {n}\n" for n in p["notes"])
+        + "Next: ck status   (ck profile shows every rule ck detected)"
     )
     _out(args, "init", {**info, "config": str(cfg_path), "state_db": str(cfg.db_path)}, text)
     return EXIT_OK

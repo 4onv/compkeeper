@@ -1,0 +1,97 @@
+{
+ "slug": "playground-series-s6e12",
+ "about": "Public Kaggle competition metadata read on 2026-12-27 with read-only API calls: competition details, data file names, the first and last leaderboard rows, and the page sentences ck reads. Team names are replaced with team_NN (host rows that carry a file name are kept). Limits and submissions are invented in the shapes Kaggle returns; they are nobody's real submissions.",
+ "competition": {
+  "title": "Predicting Employee Attrition",
+  "deadline": "2026-12-31T23:59:00Z",
+  "merger_deadline": "2026-12-31T23:59:00Z",
+  "entry_deadline": null,
+  "max_daily": 5,
+  "team_size": 3,
+  "metric": "Roc Auc Score",
+  "code_only": false,
+  "submissions_disabled": false,
+  "tags": [
+   "beginner",
+   "tabular",
+   "roc auc score"
+  ]
+ },
+ "files": [
+  "sample_submission.csv",
+  "test.csv",
+  "train.csv"
+ ],
+ "pages": {
+  "rules": "2. SUBMISSION LIMITS a. You may submit a maximum of five (5) Submissions per day. b. You may select up to two (2) Final Submissions (as defined below) for judging.",
+  "Timeline": "Final Submission Deadline - December 31, 2026 All deadlines are at 11:59 PM UTC"
+ },
+ "leaderboard": [
+  [
+   "team_01",
+   0.84755
+  ],
+  [
+   "team_02",
+   0.84634
+  ],
+  [
+   "team_03",
+   0.84625
+  ],
+  [
+   "team_04",
+   0.84515
+  ],
+  [
+   "team_05",
+   0.84515
+  ]
+ ],
+ "now": "2026-12-27T12:00:00Z",
+ "limits": {
+  "used_today": 1,
+  "remaining_now": 4
+ },
+ "submissions": [
+  {
+   "ref": 9001,
+   "date": "2026-12-27T09:00:00Z",
+   "description": "lgbm baseline",
+   "file_name": "submission.csv",
+   "status": "complete",
+   "public_score": 0.84012,
+   "private_score": null,
+   "error": ""
+  },
+  {
+   "ref": 9002,
+   "date": "2026-12-27T10:00:00Z",
+   "description": "lgbm tuned",
+   "file_name": "submission.csv",
+   "status": "pending",
+   "public_score": null,
+   "private_score": null,
+   "error": ""
+  }
+ ],
+ "expect": {
+  "kind": "file",
+  "direction": "higher",
+  "picks": 2,
+  "sample": "sample_submission.csv",
+  "file_types": [
+   ".csv",
+   ".gz",
+   ".zip"
+  ],
+  "daily_limit": 5,
+  "team_size": 3,
+  "late_submissions": null,
+  "source": {
+   "direction": "api",
+   "picks": "page",
+   "sample": "api"
+  }
+ }
+}

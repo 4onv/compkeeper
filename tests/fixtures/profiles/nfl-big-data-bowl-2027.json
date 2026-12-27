@@ -1,0 +1,47 @@
+{
+ "slug": "nfl-big-data-bowl-2027",
+ "about": "Public Kaggle competition metadata read on 2026-12-27 with read-only API calls: competition details, data file names, the first and last leaderboard rows, and the page sentences ck reads. Team names are replaced with team_NN (host rows that carry a file name are kept). Limits and submissions are invented in the shapes Kaggle returns; they are nobody's real submissions.",
+ "competition": {
+  "title": "NFL Big Data Bowl 2027",
+  "deadline": "2027-01-06T23:59:00Z",
+  "merger_deadline": "2027-01-06T23:59:59Z",
+  "entry_deadline": "2027-01-06T23:59:59Z",
+  "max_daily": 5,
+  "team_size": 5,
+  "metric": "",
+  "code_only": false,
+  "submissions_disabled": false,
+  "tags": [
+   "football",
+   "sports",
+   "data analytics"
+  ]
+ },
+ "files": [
+  "nfl-big-data-bowl-2027/combine_results.csv",
+  "nfl-big-data-bowl-2027/combine_tracking.csv",
+  "nfl-big-data-bowl-2027/game_tracking_2023.csv",
+  "nfl-big-data-bowl-2027/game_tracking_2024.csv",
+  "nfl-big-data-bowl-2027/game_tracking_2025.csv",
+  "nfl-big-data-bowl-2027/games.csv",
+  "nfl-big-data-bowl-2027/player_career_successes.csv",
+  "nfl-big-data-bowl-2027/player_play.csv",
+  "nfl-big-data-bowl-2027/players.csv"
+ ],
+ "pages": {
+  "rules": "2. SUBMISSION LIMITS a. You may submit a maximum of five (5) Submissions per day. b. You may select up to two (2) Final Submissions for judging. c. For Hackathons, each Team may submit one (1) Submission only. There will be no leaderboards for Hackathon Competitions."
+ },
+ "leaderboard": [],
+ "now": "2026-12-27T12:00:00Z",
+ "limits": {
+  "used_today": 0,
+  "remaining_now": 5
+ },
+ "submissions": [],
+ "expect": {
+  "kind": "no_leaderboard",
+  "picks": 0,
+  "direction": "unknown",
+  "sample": null
+ }
+}

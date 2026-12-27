@@ -1,0 +1,100 @@
+{
+ "slug": "the-pokemon-company-ptcg-ai-battle-challenge-playground",
+ "about": "Public Kaggle competition metadata read on 2026-12-27 with read-only API calls: competition details, data file names, the first and last leaderboard rows, and the page sentences ck reads. Team names are replaced with team_NN (host rows that carry a file name are kept). Limits and submissions are invented in the shapes Kaggle returns; they are nobody's real submissions.",
+ "competition": {
+  "title": "The Pokémon Company - PTCG AI Battle Challenge Playground",
+  "deadline": "2027-01-08T23:59:59Z",
+  "merger_deadline": "2027-01-01T23:59:59Z",
+  "entry_deadline": "2027-01-01T23:59:59Z",
+  "max_daily": 5,
+  "team_size": 5,
+  "metric": "cabt_bo3",
+  "code_only": false,
+  "submissions_disabled": false,
+  "tags": [
+   "games",
+   "artificial intelligence",
+   "reinforcement learning",
+   "custom metric"
+  ]
+ },
+ "files": [
+  "Card_ID_List_EN.pdf",
+  "Card_ID_List_JP.pdf",
+  "EN_Card_Data_R2_full.csv",
+  "JP_Card_Data_R2_full.csv",
+  "ptcg_engine_playground/ptcgProgram 22/ActivateInfo.h",
+  "ptcg_engine_playground/ptcgProgram 22/AddLog.h",
+  "sample_submission/sample_submission/sample_submission/cg/__init__.py",
+  "sample_submission/sample_submission/sample_submission/cg/libcg.so",
+  "sample_submission/sample_submission/sample_submission/deck.csv",
+  "sample_submission/sample_submission/sample_submission/main.py"
+ ],
+ "pages": {
+  "rules": "2. SUBMISSION LIMITS a. You may submit a maximum of five (5) Submissions per day. b. You may select up to two (2) Final Submissions for judging.",
+  "Evaluation": "Each day your team is able to submit up to 5 agents to the competition. Each submission will play Episodes (games) against other agents on the ladder that have a similar skill rating. Over time skill ratings will go up with wins or down with losses and evened out with ties.",
+  "Timeline": "${competition.TeamMergerExplicitDeadline} - Team Merger Deadline. ${competition.Deadline} - Final Submission Deadline."
+ },
+ "leaderboard": [
+  [
+   "team_01",
+   1384.6
+  ],
+  [
+   "team_02",
+   1376.6
+  ],
+  [
+   "team_03",
+   1356.6
+  ],
+  [
+   "team_04",
+   1011.2
+  ],
+  [
+   "team_05",
+   1010.7
+  ]
+ ],
+ "now": "2026-12-27T12:00:00Z",
+ "limits": {
+  "used_today": 1,
+  "remaining_now": 4
+ },
+ "submissions": [
+  {
+   "ref": 9701,
+   "date": "2026-12-26T09:00:00Z",
+   "description": "greedy agent",
+   "file_name": "agent.tar.gz",
+   "status": "complete",
+   "public_score": 612.4,
+   "private_score": null,
+   "error": ""
+  },
+  {
+   "ref": 9702,
+   "date": "2026-12-27T09:00:00Z",
+   "description": "mcts agent",
+   "file_name": "agent.tar.gz",
+   "status": "complete",
+   "public_score": 655.0,
+   "private_score": null,
+   "error": ""
+  }
+ ],
+ "expect": {
+  "kind": "simulation",
+  "score_kind": "rating",
+  "direction": "higher",
+  "sample": "sample_submission/",
+  "file_types": [
+   "*"
+  ],
+  "picks": 2,
+  "source": {
+   "kind": "page"
+  }
+ }
+}

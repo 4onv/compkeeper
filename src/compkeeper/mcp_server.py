@@ -37,6 +37,7 @@ def _server_class():
 # Each MCP tool and the `ck` command it matches. Same core function, same guards, same JSON.
 CLI_COMMAND = {
     "status": "status",
+    "profile": "profile",
     "subs": "subs",
     "lb_snap": "lb snap",
     "lb_history": "lb history",
@@ -51,6 +52,7 @@ CLI_COMMAND = {
 # No tool deletes anything, and submit is idempotent: the same content is never sent twice.
 HINTS = {
     "status": ("Submission budget today", True, True),
+    "profile": ("Competition rules and settings", True, True),
     "subs": ("List submissions and scores", True, True),
     "lb_snap": ("Save a leaderboard snapshot", False, True),
     "lb_history": ("Rank and score over time", True, False),
@@ -100,6 +102,31 @@ def build_tools(root: Path, adapter=None) -> dict:
         {RETURNS}
         Example: status() -> {"slots_usable_now": 2, "reset_utc": "2026-12-28T00:00:00Z", ...}"""
         return run("status", core.status)
+
+    def profile(
+        refresh: Annotated[
+            bool,
+            Field(
+                description="true: read the competition's details, pages, data file list and leaderboard from "
+                "Kaggle again (read-only). false (default): use what ck saved at `ck init` (re-read weekly)."
+            ),
+        ] = False,
+    ) -> dict:
+        """What kind of competition this is and what its rules are, as ck detected them. Reads only.
+
+        Use it when you start working on a competition, before planning submissions, because every
+        competition differs: file upload, notebook (code competition), simulation (agents ranked by
+        rating) or no leaderboard; higher or lower scores better; how many final picks; which sample
+        file and file types are accepted; the notebook output file and run-time limits; deadlines.
+        Each value in profile.source says where it came from (ck.toml, api, page, leaderboard, default).
+        A person corrects a wrong value in the [profile] table of ck.toml; agents should tell the person
+        instead of editing ck.toml. profile.notes lists anything ck could not tell.
+        Fields: profile (kind, direction, metric, daily_limit, lifetime_cap, picks, team_size, final_deadline,
+        merger_deadline, entry_deadline, late_submissions, sample, file_types, output_file, inference_api,
+        runtime_limit_min, internet, gpu, score_kind, source, notes), output_file_sent, overrides.
+        {RETURNS}
+        Example: profile() -> {"profile": {"kind": "file", "direction": "lower", "picks": 2, ...}}"""
+        return run("profile", lambda c: core.profile(c, refresh))
 
     def subs(
         sync: Annotated[
@@ -253,7 +280,7 @@ def build_tools(root: Path, adapter=None) -> dict:
         Example: log(limit=10)"""
         return run("log", lambda c: core.log(c, limit))
 
-    tools = (status, subs, lb_snap, lb_history, check_submission, fill_plan, submit, log)
+    tools = (status, profile, subs, lb_snap, lb_history, check_submission, fill_plan, submit, log)
     for fn in tools:
         fn.__doc__ = inspect.cleandoc(fn.__doc__).replace("{RETURNS}", RETURNS)
     return {f.__name__: f for f in tools}

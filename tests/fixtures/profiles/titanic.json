@@ -1,0 +1,80 @@
+{
+ "slug": "titanic",
+ "about": "Public Kaggle competition metadata read on 2026-12-27 with read-only API calls: competition details, data file names, the first and last leaderboard rows, and the page sentences ck reads. Team names are replaced with team_NN (host rows that carry a file name are kept). Limits and submissions are invented in the shapes Kaggle returns; they are nobody's real submissions.",
+ "competition": {
+  "title": "Titanic - Machine Learning from Disaster",
+  "deadline": "2030-01-01T00:00:00Z",
+  "merger_deadline": "2030-01-01T00:00:00Z",
+  "entry_deadline": null,
+  "max_daily": 10,
+  "team_size": 10,
+  "metric": "Categorization Accuracy",
+  "code_only": false,
+  "submissions_disabled": false,
+  "tags": [
+   "beginner",
+   "tabular",
+   "binary classification",
+   "categorizationaccuracy"
+  ]
+ },
+ "files": [
+  "gender_submission.csv",
+  "test.csv",
+  "train.csv"
+ ],
+ "pages": {
+  "rules": "Submission Limits You may submit a maximum of 10 entries per day. You may select up to 5 final submissions for judging. Competition Timeline Start Date: 9/28/2012 9:13 PM UTC End Date: This competition does not have an end date.",
+  "Evaluation": "Metric Your score is the percentage of passengers you correctly predict. This is known as accuracy. You can download an example submission file (gender_submission.csv) on the Data page."
+ },
+ "leaderboard": [
+  [
+   "team_01",
+   1.0
+  ],
+  [
+   "team_02",
+   1.0
+  ],
+  [
+   "team_03",
+   1.0
+  ],
+  [
+   "team_04",
+   1.0
+  ],
+  [
+   "team_05",
+   1.0
+  ]
+ ],
+ "now": "2026-12-27T12:00:00Z",
+ "limits": {
+  "used_today": 0,
+  "remaining_now": 10
+ },
+ "submissions": [
+  {
+   "ref": 9101,
+   "date": "2026-12-20T09:00:00Z",
+   "description": "gender baseline",
+   "file_name": "submission.csv",
+   "status": "complete",
+   "public_score": 0.76555,
+   "private_score": null,
+   "error": ""
+  }
+ ],
+ "expect": {
+  "kind": "file",
+  "direction": "higher",
+  "picks": 5,
+  "sample": "gender_submission.csv",
+  "daily_limit": 10,
+  "source": {
+   "direction": "api",
+   "picks": "page"
+  }
+ }
+}

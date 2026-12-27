@@ -148,3 +148,69 @@ def export(d: dict, tz: str) -> str:
         + "\nRows: "
         + ", ".join(f"{k}={v}" for k, v in d["rows"].items())
     )
+
+
+KIND_LABELS = {
+    "file": "file upload",
+    "notebook": "notebook (code competition)",
+    "simulation": "simulation (agents play games, ranked by rating)",
+    "no_leaderboard": "no leaderboard (judged, or a write-up)",
+}
+DIRECTION_LABELS = {"higher": "higher is better", "lower": "lower is better", "unknown": "unknown"}
+SOURCES_NOTE = (
+    "Sources: ck.toml = your setting, api = Kaggle's competition details, page = the competition's pages, "
+    "leaderboard = the order of the leaderboard, default = ck's default."
+)
+
+
+def _when(text: str | None, tz: str) -> str:
+    return show(parse_iso(text), tz) if text else "-"
+
+
+def profile(d: dict, tz: str) -> str:
+    p = d["profile"]
+    src = p["source"]
+    late = {None: "not closed yet", True: "yes (scored, not ranked)", False: "no"}[p["late_submissions"]]
+    rows = [
+        ("kind", KIND_LABELS.get(p["kind"], p["kind"]), "kind"),
+        (
+            "scores",
+            DIRECTION_LABELS[p["direction"]] + (" (ratings)" if p["score_kind"] == "rating" else ""),
+            "direction",
+        ),
+        ("metric", p["metric"] or "-", "metric"),
+        ("daily limit", p["daily_limit"] or "unknown", "daily_limit"),
+        ("lifetime cap", p["lifetime_cap"] or "-", "lifetime_cap"),
+        ("final picks", p["picks"], "picks"),
+        ("team size", p["team_size"] or "unknown", "team_size"),
+        ("final deadline", _when(p["final_deadline"], tz), "final_deadline"),
+        ("merger deadline", _when(p["merger_deadline"], tz), "merger_deadline"),
+        ("entry deadline", _when(p["entry_deadline"], tz), "entry_deadline"),
+        ("late submissions", late, "late_submissions"),
+    ]
+    if p["kind"] == "notebook":
+        out = p["output_file"] + (" (written by Kaggle's API)" if p["inference_api"] else "")
+        limits = ", ".join(
+            f"{k.upper()} {v // 60}h" if v % 60 == 0 else f"{k.upper()} {v}m" for k, v in p["runtime_limit_min"].items()
+        )
+        rows += [
+            ("output file", f"{out}; ck sends {d['output_file_sent']}", "output_file"),
+            ("run-time limit", limits or "-", "runtime_limit_min"),
+            ("internet", {None: "-", False: "must be off", True: "allowed"}[p["internet"]], "internet"),
+        ]
+    else:
+        rows += [
+            ("sample file", p["sample"] or "none", "sample"),
+            ("file types", "any" if "*" in p["file_types"] else " ".join(p["file_types"]), "file_types"),
+        ]
+    lines = [f"{d['competition']}: {p['title']}"]
+    for label, value, key in rows:
+        lines.append(f"  {label:<17}{str(value):<50} ({src.get(key, 'default')})")
+    if p["notes"]:
+        lines.append("Notes:")
+        lines += [f"  - {n}" for n in p["notes"]]
+    lines.append(SOURCES_NOTE)
+    lines.append('To correct a value, add it under [profile] in ck.toml, for example: direction = "lower"')
+    lines.append("Settings you can put there: " + ", ".join(d["overrides"]) + ".")
+    lines.append("Read the competition's rules again: ck profile --refresh")
+    return "\n".join(lines)

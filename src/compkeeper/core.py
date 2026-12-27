@@ -17,13 +17,17 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 
+from . import profile as profile_mod
 from . import queue as queue_mod
-from .adapter import Adapter, Sample, Submission, read_csv_shape
+from .adapter import Adapter, CompInfo, Sample, Submission, read_csv_shape
 from .config import Config
 from .errors import ApiError, AuthError, CkError, LimitError, UsageError
 from .lock import file_lock
+from .profile import Profile
 from .store import Store
-from .timeutil import iso, next_reset, utc_day, utcnow
+from .timeutil import iso, next_reset, parse_iso, utc_day, utcnow
+
+PROFILE_MAX_AGE = timedelta(days=7)  # the cached competition facts are read again after this
 
 
 @dataclass
@@ -34,11 +38,74 @@ class Context:
     now: Callable = utcnow
     cache: dict = field(default_factory=dict)
 
-    def info(self):
+    def info(self) -> CompInfo:
         """Competition info, fetched once per command."""
         if "info" not in self.cache:
             self.cache["info"] = self.adapter.comp_info(self.cfg.competition)
         return self.cache["info"]
+
+    def profile(self, refresh: bool = False, fetch: bool = True) -> Profile:
+        """The competition profile: cached facts + the [profile] table of ck.toml.
+
+        The facts are read from Kaggle at `ck init`, with refresh=True, or when they are a week old.
+        fetch=False never touches the network (commands that only read the local history use it).
+        """
+        if "profile" in self.cache and not refresh:
+            return self.cache["profile"]
+        facts = self.store.get_facts(self.cfg.competition)
+        old = facts is None or self.now() - parse_iso(facts["taken_utc"]) > PROFILE_MAX_AGE
+        if fetch and (refresh or old):
+            try:
+                facts = _gather_facts(self)
+            except CkError:
+                if facts is None or refresh:
+                    raise
+                # keep using the older facts; the guards read live counts anyway
+        p = profile_mod.build(self.cfg.competition, facts or {}, self.cfg.profile, iso(self.now()))
+        if facts is not None:
+            self.cache["profile"] = p
+        return p
+
+
+def _info_dict(info: CompInfo) -> dict:
+    def when(x):
+        return iso(x) if x else None
+
+    return {
+        "title": info.title,
+        "deadline": when(info.deadline),
+        "merger_deadline": when(info.merger_deadline),
+        "entry_deadline": when(info.entry_deadline),
+        "max_daily": info.max_daily,
+        "team_size": info.team_size,
+        "metric": info.metric,
+        "code_only": info.code_only,
+        "submissions_disabled": info.submissions_disabled,
+        "tags": list(info.tags),
+    }
+
+
+def _gather_facts(ctx: Context) -> dict:
+    """Read what the profile needs from Kaggle (read-only) and cache it. Only the competition details are required."""
+    slug = ctx.cfg.competition
+    info = ctx.info()
+    problems: list[str] = []
+
+    def soft(what: str, fn, default):
+        try:
+            return fn()
+        except CkError as e:
+            problems.append(f"Could not read the {what} ({e.message}); ck used defaults for what depends on it.")
+            return default
+
+    files = soft("data file list", lambda: ctx.adapter.data_files(slug), None)
+    pages = soft("competition pages", lambda: ctx.adapter.pages(slug), {})
+    board = soft("leaderboard", lambda: [(r.team_name, r.score) for r in ctx.adapter.leaderboard(slug, 100)], None)
+    facts = profile_mod.facts_from(_info_dict(info), files, pages, board)
+    facts["problems"] = problems
+    now = iso(ctx.now())
+    ctx.store.put_facts(slug, now, facts)
+    return {**facts, "taken_utc": now}
 
 
 def _short_hash(text: str) -> str:
@@ -57,24 +124,39 @@ def _file_hash(path: Path) -> str:
 # init / status / subs
 # ---------------------------------------------------------------------------
 def init_check(ctx: Context) -> dict:
-    """Used by `ck init`: confirm login, that the competition exists and that you joined it."""
-    info = ctx.adapter.comp_info(ctx.cfg.competition)
+    """Used by `ck init`: confirm login, that the competition exists and that you joined it, then read its rules."""
+    info = ctx.info()
     if not info.joined:
         raise AuthError(
             f"You have not joined '{info.slug}' yet.",
             f"Open https://www.kaggle.com/competitions/{info.slug}, click 'Join Competition', "
             f"then run: ck init {info.slug}",
         )
-    try:  # code competitions: the notebook must write a file named like the sample submission
-        ext = ctx.adapter.sample_extension(info.slug)
-    except CkError:
-        ext = None  # unknown: keep the default
+    p = ctx.profile(refresh=True)
     return {
         "competition": info.slug,
         "title": info.title,
         "daily_limit": info.max_daily,
         "code_competition": info.code_only,
-        "output_file": f"submission{ext}" if ext else "submission.csv",
+        "output_file": p.output_file,
+        "profile": p.to_dict(),
+    }
+
+
+def profile(ctx: Context, refresh: bool = False) -> dict:
+    """`ck profile`: what ck knows about this competition's rules, where each value came from, how to change it."""
+    p = ctx.profile(refresh=refresh).to_dict()
+    if p["kind"] == "notebook" and ctx.cfg.output_file != p["output_file"]:
+        p["notes"].append(
+            f'ck.toml sends output_file = "{ctx.cfg.output_file}", but the competition asks for {p["output_file"]}. '
+            "Change output_file in ck.toml if your notebook writes the file the competition asks for."
+        )
+    return {
+        "competition": ctx.cfg.competition,
+        "profile": p,
+        "output_file_sent": ctx.cfg.output_file,
+        "overrides": dict(profile_mod.OVERRIDES),
+        "refreshed": refresh,
     }
 
 
@@ -131,8 +213,6 @@ def status(ctx: Context) -> dict:
 
 
 def _parse(text: str):
-    from .timeutil import parse_iso
-
     return parse_iso(text)
 
 

@@ -19,7 +19,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-TOOLS = {"status", "subs", "lb_snap", "lb_history", "check_submission", "fill_plan", "submit", "log"}
+TOOLS = {"status", "profile", "subs", "lb_snap", "lb_history", "check_submission", "fill_plan", "submit", "log"}
 
 
 def fail(step: str, detail: str) -> None:

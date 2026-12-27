@@ -1,0 +1,127 @@
+{
+ "slug": "march-machine-learning-mania-2026",
+ "about": "Public Kaggle competition metadata read on 2026-12-27 with read-only API calls: competition details, data file names, the first and last leaderboard rows, and the page sentences ck reads. Team names are replaced with team_NN (host rows that carry a file name are kept). Limits and submissions are invented in the shapes Kaggle returns; they are nobody's real submissions.",
+ "competition": {
+  "title": "March Machine Learning Mania 2026",
+  "deadline": "2026-04-07T16:00:00Z",
+  "merger_deadline": "2026-05-09T00:00:00Z",
+  "entry_deadline": null,
+  "max_daily": 5,
+  "team_size": 5,
+  "metric": "Mean Squared Error",
+  "code_only": false,
+  "submissions_disabled": false,
+  "tags": [
+   "basketball",
+   "sports",
+   "mse"
+  ]
+ },
+ "files": [
+  "Cities.csv",
+  "Conferences.csv",
+  "MConferenceTourneyGames.csv",
+  "MGameCities.csv",
+  "MMasseyOrdinals.csv",
+  "MNCAATourneyCompactResults.csv",
+  "MNCAATourneyDetailedResults.csv",
+  "MNCAATourneySeedRoundSlots.csv",
+  "MNCAATourneySeeds.csv",
+  "MNCAATourneySlots.csv",
+  "MRegularSeasonCompactResults.csv",
+  "MRegularSeasonDetailedResults.csv",
+  "MSeasons.csv",
+  "MSecondaryTourneyCompactResults.csv",
+  "MSecondaryTourneyTeams.csv",
+  "MTeamCoaches.csv",
+  "MTeamConferences.csv",
+  "MTeamSpellings.csv",
+  "MTeams.csv",
+  "SampleSubmissionStage1.csv",
+  "SampleSubmissionStage2.csv",
+  "WConferenceTourneyGames.csv",
+  "WGameCities.csv",
+  "WNCAATourneyCompactResults.csv",
+  "WNCAATourneyDetailedResults.csv",
+  "WNCAATourneySeeds.csv",
+  "WNCAATourneySlots.csv",
+  "WRegularSeasonCompactResults.csv",
+  "WRegularSeasonDetailedResults.csv",
+  "WSeasons.csv",
+  "WSecondaryTourneyCompactResults.csv",
+  "WSecondaryTourneyTeams.csv",
+  "WTeamConferences.csv",
+  "WTeamSpellings.csv",
+  "WTeams.csv"
+ ],
+ "pages": {
+  "rules": "2. SUBMISSION LIMITS a. You may submit a maximum of five (5) Submissions per day. b. You may select one (1) Final Submission for judging.",
+  "Timeline": "March 19, 2026 4PM UTC - Final Submission Deadline."
+ },
+ "leaderboard": [
+  [
+   "team_01",
+   0.1097454
+  ],
+  [
+   "team_02",
+   0.1149886
+  ],
+  [
+   "team_03",
+   0.1160374
+  ],
+  [
+   "team_04",
+   0.1242762
+  ],
+  [
+   "team_05",
+   0.1243022
+  ]
+ ],
+ "now": "2026-12-27T12:00:00Z",
+ "limits": {
+  "used_today": 0,
+  "remaining_now": 100
+ },
+ "submissions": [
+  {
+   "ref": 9201,
+   "date": "2026-03-12T10:00:00Z",
+   "description": "elo + seeds",
+   "file_name": "submission.csv",
+   "status": "complete",
+   "public_score": 0.1612,
+   "private_score": 0.1612,
+   "error": ""
+  },
+  {
+   "ref": 9202,
+   "date": "2026-03-11T10:00:00Z",
+   "description": "no clipping",
+   "file_name": "submission.csv",
+   "status": "error",
+   "public_score": 0.215,
+   "private_score": 0.215,
+   "error": "Submission scored with warnings"
+  }
+ ],
+ "expect": {
+  "kind": "file",
+  "direction": "lower",
+  "picks": 1,
+  "sample": null,
+  "file_types": [
+   ".csv",
+   ".gz",
+   ".zip"
+  ],
+  "late_submissions": true,
+  "note": "several sample files",
+  "source": {
+   "direction": "api",
+   "picks": "page"
+  }
+ }
+}

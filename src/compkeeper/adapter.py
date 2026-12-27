@@ -17,13 +17,13 @@ import re
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
 from .errors import ApiError, AuthError, UsageError
-from .timeutil import as_utc, utc_day, utcnow
+from .timeutil import as_utc, parse_iso, utc_day, utcnow
 
 MIN_KAGGLE_VERSION = "2.2.6"  # first release with submission limits, quota and the leaderboard `public` flag
 ISSUES = "https://github.com/James-Liebel/compkeeper/issues"
@@ -58,10 +58,16 @@ def _check_kaggle_version(version_of=None) -> None:
 class CompInfo:
     slug: str
     title: str
-    deadline: datetime | None
+    deadline: datetime | None  # final submission deadline
     max_daily: int  # 0 if Kaggle did not say
     joined: bool
     code_only: bool = False  # code competition: submit a notebook, not a file
+    submissions_disabled: bool = False  # Kaggle takes no more submissions (after the close, unless late ones are on)
+    merger_deadline: datetime | None = None
+    entry_deadline: datetime | None = None
+    metric: str = ""  # evaluation metric name; empty for competitions without a leaderboard
+    team_size: int = 0  # 0 if Kaggle did not say
+    tags: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -115,6 +121,8 @@ class Adapter(Protocol):
     def submissions(self, slug: str) -> list[Submission]: ...
     def leaderboard(self, slug: str, depth: int) -> list[LbRow]: ...
     def quota(self) -> Quota | None: ...
+    def data_files(self, slug: str) -> list[str]: ...
+    def pages(self, slug: str) -> dict[str, str]: ...
     def sample(self, slug: str) -> Sample | None: ...
     def sample_extension(self, slug: str) -> str | None: ...
     def submit_file(self, slug: str, path: str, message: str) -> int | None: ...
@@ -236,22 +244,47 @@ class KaggleAdapter:
         raise ApiError("Kaggle did not answer.", "Try again in a minute.")  # pragma: no cover
 
     # -- reads ------------------------------------------------------------
-    def comp_info(self, slug: str) -> CompInfo:
+    def _sdk(self, fn):
+        """Run fn(kaggle_client) through _call: the same spacing, retries and error messages as other reads."""
         api = self._client()
-        resp = self._call(api.competitions_list, search=slug, group="all", category="all", page_size=20)
-        for c in (resp.competitions if resp else None) or []:
-            if (c.ref or "").rstrip("/").split("/")[-1] == slug:
-                return CompInfo(
-                    slug=slug,
-                    title=c.title or slug,
-                    deadline=as_utc(c.deadline) if c.deadline else None,
-                    max_daily=int(c.max_daily_submissions or 0),
-                    joined=bool(c.user_has_entered),
-                    code_only=bool(c.is_kernels_submissions_only),
-                )
-        raise UsageError(
-            f"Kaggle has no competition called '{slug}'.",
-            "Check the name in the competition URL (kaggle.com/competitions/<name>).",
+
+        def run():
+            with api.build_kaggle_client() as kaggle:
+                return fn(kaggle)
+
+        return self._call(run)
+
+    def comp_info(self, slug: str) -> CompInfo:
+        from kagglesdk.competitions.types.competition_api_service import ApiGetCompetitionRequest
+
+        req = ApiGetCompetitionRequest()
+        req.competition_name = slug
+        try:
+            c = self._sdk(lambda k: k.competitions.competition_api_client.get_competition(req))
+        except ApiError as e:
+            if e.status == 404:
+                raise UsageError(
+                    f"Kaggle has no competition called '{slug}'.",
+                    "Check the name in the competition URL (kaggle.com/competitions/<name>).",
+                ) from e
+            raise
+
+        def when(x):
+            return as_utc(x) if x else None
+
+        return CompInfo(
+            slug=slug,
+            title=c.title or slug,
+            deadline=when(c.deadline),
+            max_daily=int(c.max_daily_submissions or 0),
+            joined=bool(c.user_has_entered),
+            code_only=bool(c.is_kernels_submissions_only),
+            submissions_disabled=bool(c.submissions_disabled),
+            merger_deadline=when(c.merger_deadline),
+            entry_deadline=when(c.new_entrant_deadline),
+            metric=c.evaluation_metric or "",
+            team_size=int(c.max_team_size or 0),
+            tags=[t.name for t in (c.tags or []) if t is not None and t.name],
         )
 
     def limits(self, slug: str) -> Limits:
@@ -309,10 +342,34 @@ class KaggleAdapter:
             as_utc(q.quota_refresh_time) if q.quota_refresh_time else None,
         )
 
+    def data_files(self, slug: str, max_pages: int = 10) -> list[str]:
+        """Names of the competition's data files (paths inside the data), up to max_pages x 200. Read-only."""
+        names: list[str] = []
+        token = None
+        for _ in range(max_pages):
+            listing = self._call(self._client().competition_list_files, slug, token, 200)
+            names += [f.name for f in (listing.files or []) if f is not None and f.name]
+            token = listing.next_page_token
+            if not token:
+                break
+        return names
+
+    def pages(self, slug: str) -> dict[str, str]:
+        """The competition's pages (rules, evaluation, code requirements...) as plain text. {} if unavailable."""
+        try:
+            raw = self._call(self._client().competition_list_pages, slug) or []
+        except ApiError:
+            return {}  # nice-to-have: the profile falls back to defaults
+        out = {}
+        for page in raw:
+            if page is not None and page.name:
+                text = re.sub(r"<[^>]+>", " ", page.content or "")
+                out[page.name.strip()] = re.sub(r"\s+", " ", text).strip()
+        return out
+
     def _sample_name(self, slug: str) -> str | None:
         """Name of the competition's sample_submission file (read-only file list call)."""
-        listing = self._call(self._client().competition_list_files, slug, page_size=200)
-        names = [f.name for f in (listing.files or [])]
+        names = self.data_files(slug, max_pages=1)
         return next((n for n in names if n.lower().startswith("sample_submission")), None)
 
     def sample_extension(self, slug: str) -> str | None:
@@ -402,6 +459,7 @@ def _translate(e: Exception, status: int | None):
             "Kaggle could not find that competition or notebook.",
             "Check the names, and that the competition still accepts submissions.",
             definite=True,
+            status=404,
         )
     if status == 429:
         return ApiError("Kaggle says too many requests.", "Wait a few minutes, then try again.", definite=True)
@@ -435,6 +493,57 @@ class FakeAdapter:
         self.fail_next_submit: Exception | None = None
         self.crash_after_submit = False  # simulate a crash right after Kaggle accepted
         self.lose_reply_after_submit: Exception | None = None  # Kaggle accepted, but the answer never arrived
+        self.title = "Example Competition"
+        self.metric = ""
+        self.submissions_disabled = False
+        self.merger_deadline: datetime | None = None
+        self.entry_deadline: datetime | None = None
+        self.team_size = 0
+        self.tags: list[str] = []
+        self.files: list[str] | None = None  # None: made up from sample_value
+        self.pages_value: dict[str, str] = {}
+
+    @classmethod
+    def from_fixture(cls, path) -> FakeAdapter:
+        """A fake Kaggle that answers like a real competition, from tests/fixtures/profiles/<slug>.json."""
+        import json
+
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+        c = d["competition"]
+        now = parse_iso(d["now"])
+        fake = cls(now=lambda: now, max_daily=c["max_daily"], team="")
+
+        def when(text):
+            return parse_iso(text) if text else None
+
+        fake.title, fake.metric, fake.tags = c["title"], c["metric"], list(c["tags"])
+        fake.deadline, fake.merger_deadline, fake.entry_deadline = (
+            when(c["deadline"]),
+            when(c["merger_deadline"]),
+            when(c["entry_deadline"]),
+        )
+        fake.team_size, fake.code_only, fake.submissions_disabled = (
+            c["team_size"],
+            c["code_only"],
+            c["submissions_disabled"],
+        )
+        fake.files, fake.pages_value = list(d["files"]), dict(d["pages"])
+        fake.lb = [(name, score) for name, score in d["leaderboard"]]
+        for s in d["submissions"]:
+            fake._subs.append(
+                Submission(
+                    s["ref"],
+                    parse_iso(s["date"]),
+                    s["description"],
+                    s["file_name"],
+                    s["status"],
+                    s["public_score"],
+                    s["private_score"],
+                    "",
+                    s["error"],
+                )
+            )
+        return fake
 
     def seed_submission(self, when: datetime, description="seed", status="complete", score=0.5, file_name="s.csv"):
         self.next_ref += 1
@@ -443,7 +552,29 @@ class FakeAdapter:
         )
 
     def comp_info(self, slug: str) -> CompInfo:
-        return CompInfo(slug, "Example Competition", self.deadline, self.max_daily, self.joined, self.code_only)
+        return CompInfo(
+            slug,
+            self.title,
+            self.deadline,
+            self.max_daily,
+            self.joined,
+            self.code_only,
+            self.submissions_disabled,
+            self.merger_deadline,
+            self.entry_deadline,
+            self.metric,
+            self.team_size,
+            list(self.tags),
+        )
+
+    def data_files(self, slug: str) -> list[str]:
+        if self.files is not None:
+            return list(self.files)
+        sample = [f"sample_submission{self.sample_value.ext}"] if self.sample_value else []
+        return [*sample, "test.csv", "train.csv"]
+
+    def pages(self, slug: str) -> dict[str, str]:
+        return dict(self.pages_value)
 
     def _used_today(self) -> int:
         today = utc_day(self.now())
