@@ -301,7 +301,8 @@ def recap(d: dict, tz: str) -> str:
     for dl in d["deadlines"]:
         same.setdefault(dl["utc"][:16], []).append(dl)
     for group in same.values():
-        names = " and ".join(dl["name"] for dl in group).capitalize()
+        names = [dl["name"] for dl in group]
+        names = (", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]).capitalize()
         when = f"{show(parse_iso(group[0]['utc']), tz)}, in {countdown(group[0]['seconds_left'])}"
         lines.append(f"{names} deadline{'s' if len(group) > 1 else ''}: {when}")
     lines += d["notes"]
