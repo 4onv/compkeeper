@@ -54,6 +54,7 @@ class ApiError(CkError):
     exit_code = EXIT_API
     code = "api"
 
-    def __init__(self, message: str, fix: str = "", definite: bool = False):
+    def __init__(self, message: str, fix: str = "", definite: bool = False, status: int | None = None):
         super().__init__(message, fix)
+        self.status = status  # HTTP status when there was one
         self.definite = definite  # False: timeout / connection / 5xx, so Kaggle may have accepted it

@@ -105,6 +105,8 @@ changed it. Parquet sample files are only checked for file type in v0.1.
 
 Re-running the same notebook version is a new submission (scores vary by host): use `--again` / `again=true`, or a `daily` queue line.
 
+For code competitions, `output_file` in `ck.toml` names the file your notebook writes (`ck init` sets it from the sample submission, e.g. `submission.parquet`). `-f` on the command line, `output_file` in MCP, or `-f` on a queue line override it. If it is wrong Kaggle answers 400 and ck says so.
+
 ### Interrupted submits
 
 If ck is stopped, or Kaggle does not answer, while sending, ck cannot be sure whether Kaggle accepted the file. It
@@ -155,6 +157,7 @@ competition = "titanic"
 reserve = 0              # slots ck will never use
 allow_submit = true      # false = read-only
 fill_queue = "fill_queue.txt"
+output_file = "submission.csv"  # code competitions: file the notebook writes
 display_tz = "UTC"       # e.g. "America/Chicago"; only changes how times are shown
 ```
 

@@ -65,11 +65,16 @@ def init_check(ctx: Context) -> dict:
             f"Open https://www.kaggle.com/competitions/{info.slug}, click 'Join Competition', "
             f"then run: ck init {info.slug}",
         )
+    try:  # code competitions: the notebook must write a file named like the sample submission
+        ext = ctx.adapter.sample_extension(info.slug)
+    except CkError:
+        ext = None  # unknown: keep the default
     return {
         "competition": info.slug,
         "title": info.title,
         "daily_limit": info.max_daily,
         "code_competition": info.code_only,
+        "output_file": f"submission{ext}" if ext else "submission.csv",
     }
 
 
@@ -427,7 +432,13 @@ def _settle(ctx: Context, key: str, listed: list[Submission] | None = None) -> s
             iso(ctx.now()),
             "submit_ambiguous",
             ctx.cfg.competition,
-            {"message": message, "key": key, "ref": same[0].ref, "error": "two attempts share one Kaggle submission"},
+            {
+                "message": message,
+                "target": row["target"],
+                "key": key,
+                "ref": same[0].ref,
+                "error": "two attempts share one Kaggle submission",
+            },
             key,
         )
         return "check"
@@ -470,15 +481,15 @@ def _send(ctx: Context, entry: queue_mod.Entry, key: str, by: str) -> dict:
     used, limit, usable = _live_slots(ctx)  # live re-check, right before sending
     if usable <= 0:
         err = _limit_error(ctx, used, limit)
-        event = {"by": by, "message": entry.message, "reason": err.message}
+        event = {"by": by, "message": entry.message, "target": entry.describe(), "reason": err.message}
         st.add_event(iso(ctx.now()), "submit_refused", ctx.cfg.competition, event)
         raise err
-    if not st.claim_key(key, ctx.cfg.competition, iso(ctx.now()), entry.message, by):
+    if not st.claim_key(key, ctx.cfg.competition, iso(ctx.now()), entry.message, by, entry.describe()):
         return {"result": "skipped", "reason": "already_in_progress", "ref": None}
     try:
         if entry.kernel:
             ref = ctx.adapter.submit_code(
-                ctx.cfg.competition, entry.kernel, entry.version, entry.output_file, entry.message
+                ctx.cfg.competition, entry.kernel, entry.version, _output_file(ctx, entry), entry.message
             )
         else:
             ref = ctx.adapter.submit_file(ctx.cfg.competition, str(entry.resolved), entry.message)
@@ -489,7 +500,10 @@ def _send(ctx: Context, entry: queue_mod.Entry, key: str, by: str) -> dict:
         else:  # timeout / connection / server error: it may have gone through, so stay pending
             kind = "submit_unknown"
         st.add_event(
-            iso(ctx.now()), kind, ctx.cfg.competition, {"by": by, "message": entry.message, "error": e.message}
+            iso(ctx.now()),
+            kind,
+            ctx.cfg.competition,
+            {"by": by, "message": entry.message, "target": entry.describe(), "error": e.message},
         )
         raise
     # A crash before this point leaves the key 'pending'; the next run checks Kaggle before resending.
@@ -505,6 +519,11 @@ def _send(ctx: Context, entry: queue_mod.Entry, key: str, by: str) -> dict:
     return {"result": "sent", "ref": ref}
 
 
+def _output_file(ctx: Context, entry: queue_mod.Entry) -> str:
+    """-f or the queue line wins; otherwise output_file from ck.toml."""
+    return entry.output_file or ctx.cfg.output_file
+
+
 def _entry_from_args(file, kernel, version, output_file, message) -> queue_mod.Entry:
     message = (message or "").strip()
     if not message:
@@ -516,9 +535,7 @@ def _entry_from_args(file, kernel, version, output_file, message) -> queue_mod.E
                 "Code competitions need the notebook version, 1 or higher.",
                 "Add: -v <version number> (the version shown after `kaggle kernels push`)",
             )
-        return queue_mod.Entry(
-            message, kernel=kernel, version=int(version), output_file=output_file or "submission.csv"
-        )
+        return queue_mod.Entry(message, kernel=kernel, version=int(version), output_file=output_file or "")
     if not file:
         raise UsageError("Nothing to submit.", 'Give a file: ck submit preds.csv -m "message"')
     return queue_mod.Entry(message, file=file)
@@ -537,7 +554,7 @@ def _prepare(ctx: Context, entry: queue_mod.Entry, from_cli: bool, allow_outside
 def _key(ctx: Context, entry: queue_mod.Entry, again: bool = False) -> str:
     """One idempotency key for submit AND fill: the competition plus WHAT is sent (file contents or notebook)."""
     if entry.kernel:
-        ident = f"code:{entry.kernel}@{entry.version}:{entry.output_file}"
+        ident = f"code:{entry.kernel}@{entry.version}:{_output_file(ctx, entry)}"
     else:
         ident = f"file:{_file_hash(entry.resolved)}"
     key = f"{ctx.cfg.competition}:{ident}"

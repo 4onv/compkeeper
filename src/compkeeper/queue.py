@@ -33,7 +33,7 @@ class Entry:
     file: str | None = None  # file competitions
     kernel: str | None = None  # code competitions: owner/notebook
     version: int | None = None
-    output_file: str = "submission.csv"  # code competitions: file the notebook writes
+    output_file: str = ""  # code competitions: file the notebook writes (empty = output_file in ck.toml)
     daily: bool = False  # may be sent again every UTC day
     line_no: int = 0
     resolved: Path | None = None  # absolute path, set once the file has been located and checked
@@ -84,7 +84,7 @@ def parse_line(text: str, line_no: int = 0) -> Entry:
             message,
             kernel=opts["-k"],
             version=int(opts["-v"]),
-            output_file=opts.get("-f", "submission.csv"),
+            output_file=opts.get("-f", ""),
             daily=daily,
             line_no=line_no,
         )

@@ -22,6 +22,7 @@ class Config:
     allow_submit: bool = True
     fill_queue: str = "fill_queue.txt"
     display_tz: str = "UTC"
+    output_file: str = "submission.csv"  # code competitions: the file your notebook writes
     team: str = ""  # optional: your team name on the leaderboard (auto-detected if empty)
 
     @property
@@ -50,14 +51,17 @@ allow_submit = true
 # Text file used by `ck fill`, relative to this folder. One submission per line; see the README.
 fill_queue = "fill_queue.txt"
 
+# Code competitions: the file name your notebook writes (ck init fills this in from the sample submission).
+output_file = "{output_file}"
+
 # Only changes how times are shown. Stored times are always UTC. Example: "America/Chicago"
 display_tz = "UTC"
 """
 
 
-def write_default(root: Path, competition: str) -> Path:
+def write_default(root: Path, competition: str, output_file: str = "submission.csv") -> Path:
     path = root / CONFIG_NAME
-    path.write_text(TEMPLATE.format(competition=competition), encoding="utf-8")
+    path.write_text(TEMPLATE.format(competition=competition, output_file=output_file), encoding="utf-8")
     return path
 
 
@@ -98,5 +102,6 @@ def load(start: Path) -> Config:
         allow_submit=allow,
         fill_queue=str(data.get("fill_queue", "fill_queue.txt")),
         display_tz=str(data.get("display_tz", "UTC")),
+        output_file=str(data.get("output_file", "submission.csv")),
         team=str(data.get("team", "")),
     )

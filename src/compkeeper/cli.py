@@ -52,7 +52,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("-m", "--message", required=True, help="short description of this submission")
     sp.add_argument("-k", "--kernel", help="code competitions: owner/notebook")
     sp.add_argument("-v", "--version", type=int, help="code competitions: notebook version number")
-    sp.add_argument("-f", "--output-file", help="code competitions: file the notebook writes (default submission.csv)")
+    sp.add_argument(
+        "-f", "--output-file", help="code competitions: file the notebook writes (default: output_file in ck.toml)"
+    )
     sp.add_argument("--by", default=os.environ.get("CK_BY", "cli"), help="who is sending this (logged); default 'cli'")
     sp.add_argument("--yes", action="store_true", help="really send it (without this, only a plan is shown)")
     sp.add_argument("--again", action="store_true", help="send even if this same file or notebook was sent before")
@@ -180,10 +182,12 @@ def _init(args, adapter) -> int:
         info = core.init_check(ctx)  # login + joined check happens before we write anything
     finally:
         ctx.store.close()
-    write_default(root, slug)
+    write_default(root, slug, info["output_file"])
     text = (
         f"Ready: {info['title']} ({slug}). Daily limit: {info['daily_limit'] or 'unknown'}.\n"
-        f"Wrote {cfg_path} and {cfg.db_path}.\nNext: ck status"
+        f"Wrote {cfg_path} and {cfg.db_path}"
+        + (f" (notebook output file: {info['output_file']})" if info["code_competition"] else "")
+        + ".\nNext: ck status"
     )
     _out(args, "init", {**info, "config": str(cfg_path), "state_db": str(cfg.db_path)}, text)
     return EXIT_OK

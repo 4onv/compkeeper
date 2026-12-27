@@ -68,7 +68,11 @@ def _m1(db: sqlite3.Connection) -> None:
     )
 
 
-MIGRATIONS = [_m1]  # index + 1 == schema version. Never edit one that has shipped; append a new one.
+def _m2(db: sqlite3.Connection) -> None:
+    db.execute("ALTER TABLE submit_keys ADD COLUMN target TEXT")  # what was sent, for `ck log`
+
+
+MIGRATIONS = [_m1, _m2]  # index + 1 == schema version. Never edit one that has shipped; append a new one.
 
 
 class Store:
@@ -125,13 +129,14 @@ class Store:
     def key_state(self, key: str) -> sqlite3.Row | None:
         return self.db.execute("SELECT * FROM submit_keys WHERE key=?", (key,)).fetchone()
 
-    def claim_key(self, key: str, competition: str, now: str, message: str, by: str) -> bool:
+    def claim_key(self, key: str, competition: str, now: str, message: str, by: str, target: str = "") -> bool:
         """Mark `key` as pending. False if someone already holds it."""
         with self.db:
             cur = self.db.execute(
-                "INSERT OR IGNORE INTO submit_keys (key, competition, state, created_utc, updated_utc, message, by)"
-                " VALUES (?,?,?,?,?,?,?)",
-                (key, competition, "pending", now, now, message, by),
+                "INSERT OR IGNORE INTO submit_keys"
+                " (key, competition, state, created_utc, updated_utc, message, by, target)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (key, competition, "pending", now, now, message, by, target),
             )
         return cur.rowcount == 1
 

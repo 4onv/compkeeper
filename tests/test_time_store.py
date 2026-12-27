@@ -42,7 +42,7 @@ def test_migrations_apply_in_order_and_keep_data(tmp_path, monkeypatch):
         "compkeeper.store.MIGRATIONS", MIGRATIONS + [lambda db: db.execute("CREATE TABLE later (a INTEGER)")]
     )
     s2 = Store(tmp_path / "s.db")
-    assert s2.version() == 2
+    assert s2.version() == len(MIGRATIONS) + 1
     assert s2.db.execute("SELECT COUNT(*) FROM later").fetchone()[0] == 0
     assert len(s2.events()) == 1
 

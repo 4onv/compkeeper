@@ -88,6 +88,7 @@ class Adapter(Protocol):
     def leaderboard(self, slug: str, depth: int) -> list[LbRow]: ...
     def quota(self) -> Quota | None: ...
     def sample(self, slug: str) -> Sample | None: ...
+    def sample_extension(self, slug: str) -> str | None: ...
     def submit_file(self, slug: str, path: str, message: str) -> int | None: ...
     def submit_code(self, slug: str, kernel: str, version: int, file_name: str, message: str) -> int | None: ...
 
@@ -254,12 +255,20 @@ class KaggleAdapter:
             as_utc(q.quota_refresh_time) if q.quota_refresh_time else None,
         )
 
+    def _sample_name(self, slug: str) -> str | None:
+        """Name of the competition's sample_submission file (read-only file list call)."""
+        listing = self._call(self._client().competition_list_files, slug, page_size=200)
+        names = [f.name for f in (listing.files or [])]
+        return next((n for n in names if n.lower().startswith("sample_submission")), None)
+
+    def sample_extension(self, slug: str) -> str | None:
+        name = self._sample_name(slug)
+        return Path(name).suffix.lower() if name else None
+
     def sample(self, slug: str) -> Sample | None:
         """Download sample_submission.csv (read-only) and read its header and row count."""
         api = self._client()
-        listing = self._call(api.competition_list_files, slug, page_size=200)
-        names = [f.name for f in (listing.files or [])]
-        wanted = next((n for n in names if n.lower().startswith("sample_submission")), None)
+        wanted = self._sample_name(slug)
         if wanted is None:
             return None
         ext = Path(wanted).suffix.lower()
@@ -279,7 +288,19 @@ class KaggleAdapter:
 
     def submit_code(self, slug: str, kernel: str, version: int, file_name: str, message: str) -> int | None:
         api = self._client()
-        resp = self._call_once(api.competition_submit_code, file_name, message, slug, kernel, version, True)
+        try:
+            resp = self._call_once(api.competition_submit_code, file_name, message, slug, kernel, version, True)
+        except ApiError as e:
+            if e.status == 400:
+                raise ApiError(
+                    "Kaggle returned an error (400) for the notebook submission.",
+                    "Kaggle refused the notebook submission. Most often the output file name is wrong: your notebook "
+                    f"must write the file you pass with -f (now: {file_name}). "
+                    "Also check the notebook version exists and finished.",
+                    definite=True,
+                    status=400,
+                ) from e
+            raise
         return _ref_or_raise(resp)
 
     def _call_once(self, func, *args):
@@ -327,7 +348,9 @@ def _translate(e: Exception, status: int | None):
     if status == 429:
         return ApiError("Kaggle says too many requests.", "Wait a few minutes, then try again.", definite=True)
     if definite:
-        return ApiError(f"Kaggle rejected the request: {str(e)[:200]}", "Check the names and options you gave.", True)
+        return ApiError(
+            f"Kaggle rejected the request: {str(e)[:200]}", "Check the names and options you gave.", True, status
+        )
     return ApiError(
         f"Could not reach Kaggle, or it did not answer: {str(e)[:200]}",
         "Check your internet connection. If this was a submit, run: ck subs --sync (it may have gone through).",
@@ -383,6 +406,9 @@ class FakeAdapter:
 
     def sample(self, slug: str) -> Sample | None:
         return self.sample_value
+
+    def sample_extension(self, slug: str) -> str | None:
+        return self.sample_value.ext if self.sample_value else None
 
     def _accept(self, kind: str, message: str, extra: dict) -> int:
         if self.fail_next_submit is not None:
