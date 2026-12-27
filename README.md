@@ -284,6 +284,20 @@ display_tz = "UTC"       # e.g. "America/Chicago"; only changes how times are sh
 Everything is in `.ck/state.db` (SQLite) next to `ck.toml`. `ck export` copies it out. Delete the `.ck` folder to
 erase it. All times are stored in UTC.
 
+## What's coming
+
+compkeeper is new (0.1.0 came out on 2026-12-27) and I'm still adding to it. These are the next things I'm planning,
+each with an issue where you can say what you'd want from it:
+
+- `ck recap`: a summary of your rank and score curve at the end of a competition ([#5](https://github.com/James-Liebel/compkeeper/issues/5))
+- `ck watch`: snap and sync on a timer without setting up cron ([#6](https://github.com/James-Liebel/compkeeper/issues/6))
+- column and row checks for parquet sample submissions ([#7](https://github.com/James-Liebel/compkeeper/issues/7))
+- short docs pages for common Kaggle questions ([#8](https://github.com/James-Liebel/compkeeper/issues/8)) and a recording of `ck demo` ([#9](https://github.com/James-Liebel/compkeeper/issues/9))
+
+Notifications and several competitions in one project are on the list too. See [ROADMAP.md](ROADMAP.md) for what's
+planned and what isn't. If you want something else, [open an issue](https://github.com/James-Liebel/compkeeper/issues/new/choose)
+and tell me what you were trying to do.
+
 ## Development
 
 ```bash

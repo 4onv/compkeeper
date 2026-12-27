@@ -2,7 +2,16 @@
 
 All notable changes. Versions follow SemVer. Store changes always ship a migration.
 
-## 0.1.0 (unreleased)
+## Unreleased
+
+- README: badges, a three-line start, real `ck demo` output, MCP setup for Claude Code, Claude Desktop, Cursor,
+  VS Code and Codex, a comparison with the kaggle CLI, and a "What's coming" section.
+- CONTRIBUTING: a guide for your first pull request.
+
+## 0.1.0 (2026-12-27)
+
+First release, on PyPI and in the MCP Registry as `io.github.James-Liebel/compkeeper`.
+
 
 - `ck init`, `status`, `subs [--sync]`, `lb snap`, `lb history`, `submit`, `fill`, `check`, `log`, `export`, `demo`, `mcp`.
 - Guarded submits: live limit re-check, `reserve`, idempotency keys, pre-submit file check, audit log, plan unless `--yes`.
