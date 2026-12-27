@@ -235,8 +235,20 @@ def _demo(args) -> int:
     return EXIT_OK
 
 
+def _safe_console() -> None:
+    """Team names can be any language. On a console that can't show a character (Windows cp1252, a plain
+    pipe), print a ? instead of crashing."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv=None, adapter=None) -> int:
     args = None
+    _safe_console()
     try:
         args = build_parser().parse_args(argv)
         return run(args, adapter)
