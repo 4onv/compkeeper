@@ -8,6 +8,7 @@ The command text and all output come from `ck demo` itself; only the timing is a
 from __future__ import annotations
 
 import argparse
+import itertools
 import os
 import subprocess
 import sys
@@ -80,7 +81,7 @@ def main() -> None:
 
     # reveal one block at a time: a block starts at the header line or at each "$ ..." line
     starts = [0] + [i for i, s in enumerate(lines) if s.startswith("$")] + [len(lines)]
-    for a, b in zip(starts, starts[1:]):
+    for a, b in itertools.pairwise(starts):
         if a == b:
             continue
         frames.append(frame(lines[:b], cmd))
