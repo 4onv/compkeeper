@@ -2,9 +2,39 @@
 
 All notable changes. Versions follow SemVer. Store changes always ship a migration.
 
-## Unreleased
+## 0.2.0 (unreleased)
 
-- Docs: a short page on the Kaggle daily submission limit (`docs/kaggle-daily-submission-limit.md`).
+ck now works with any Kaggle competition, and helps with the daily routine.
+
+- `ck profile`: ck reads each competition's rules once (kind: file, notebook, simulation or no leaderboard; which
+  way scores are better; final picks; sample file and file types; notebook output file and run-time limits;
+  deadlines; late submissions) and shows where each value came from. A `[profile]` table in `ck.toml` corrects any
+  of them. The facts are cached in `.ck/state.db` (migration 3) and read again weekly. Also an MCP tool.
+- Any competition: the sample submission is found under any name or in a subfolder, across every page of the data
+  file list, and no file is refused just because ck can't tell which sample applies. Wrong shapes are still
+  refused where there is a sample. Zipped, gzipped and Parquet files are compared (Parquet with a small reader of
+  its own, no new dependency).
+- Score direction everywhere: leaderboard gaps, best so far, `ck watch`, `ck recap` and `ck picks` know when lower
+  is better. When ck can't tell, it says so instead of guessing.
+- Late submissions after the deadline are allowed while Kaggle still takes them, and labelled. A lifetime cap on
+  submissions gets its own message.
+- An empty leaderboard is not an error, and host benchmark rows (named like `sample_submission.csv`) are no longer
+  ranked as teams.
+- Submissions past the first 100 are read. Failed reruns and "Replaced by Private Rerun" are told apart from
+  scores (`outcome` in `ck subs`). Simulation ratings are logged once per submission, not after every game.
+- New: `ck watch` waits for pending submissions to score and reports each result once, with `--once` for cron and
+  agents. Optional desktop notification and Discord/Slack webhook (`[watch]` in `ck.toml`; the address is never
+  printed or stored). MCP `watch` checks once and never notifies.
+- New: `ck recap` (and `--json`): slots, new results since the last recap, best so far, rank change and deadline
+  countdown on one screen. Also an MCP tool.
+- New: `ck picks`: suggests final picks: the best by the mean of repeat reads (spread shown) and a hedge that
+  disagrees most among the near-best. Kaggle has no API for this, so it says what to click. Also an MCP tool.
+- New guard, the notebook commit check: a notebook version is submitted only if it finished without an error and
+  wrote the output file (`check_notebook = false` turns it off).
+- Tests: 10 fixtures built from public competition metadata (file, code, simulation, no-leaderboard and API-scored
+  competitions) run every read command.
+- Docs: a short page on the Kaggle daily submission limit (`docs/kaggle-daily-submission-limit.md`), thanks to
+  @sapeya-dev.
 
 ## 0.1.1 (2026-12-28)
 

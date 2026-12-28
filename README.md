@@ -11,17 +11,21 @@
 **Let your AI agent run your Kaggle competition without burning your submissions.**
 
 compkeeper is a small open-source command-line tool, Python library and MCP server that works with Kaggle. It does
-two main things.
+three main things.
 
 1. Guarded submits for you and your agent (`ck submit`, `ck fill`, MCP). It can't go over the daily limit or the
-   slots you reserve, it never sends the same thing twice, it checks your file first, only one ck can submit at a
-   time, it logs every submit, and it only shows a plan until you say `--yes`.
+   slots you reserve, it never sends the same thing twice, it checks your file (or your notebook's run) first, only
+   one ck can submit at a time, it logs every submit, and it only shows a plan until you say `--yes`.
 2. The leaderboard history Kaggle doesn't keep (`ck lb snap`, `ck lb history`). Your rank and score over time, and
    the gap to #1 and #10.
+3. The daily routine: `ck watch` waits for your scores and tells you (terminal, desktop or a Discord/Slack webhook),
+   `ck recap` puts the day on one screen, and `ck picks` suggests your final picks near the deadline.
 
-It also covers the basics: `ck status` (slots left, reset time, pending scores, GPU/TPU quota), `ck subs`, `ck log`,
-`ck export` and `ck demo`. Every command has `--json`. `ck mcp` runs an MCP server for Claude Code, Claude Desktop,
-Codex, Cursor, VS Code and other agents.
+It works with any Kaggle competition: file uploads, code competitions, simulations ranked by rating, and
+competitions without a leaderboard. ck reads each competition's rules once (`ck profile`), so it knows if lower
+scores are better, which sample file to compare with, and how many final picks you get. It also covers the basics:
+`ck status`, `ck subs`, `ck log`, `ck export` and `ck demo`. Every command has `--json`. `ck mcp` runs an MCP server
+for Claude Code, Claude Desktop, Codex, Cursor, VS Code and other agents.
 
 ## Try it in three lines
 
@@ -51,13 +55,13 @@ time (UTC)            rank  you       top 1     gap       top 5     gap
 2026-12-25 02:00 UTC  9     0.75      0.905     0.155     0.825     0.075
 2026-12-26 02:00 UTC  8     0.79      0.91      0.12      0.83      0.04
 2026-12-27 02:00 UTC  6     0.83      0.915     0.085     0.835     0.005
-gap = top score minus your score; positive means the top is higher
+gap = how far you are behind (higher is better); positive means they are ahead
 
 $ ck submit -k alice/demo-notebook -v 1 -m demo     (no --yes: plan only)
 notebook alice/demo-notebook v1  ->  example-comp
   message: demo
   slots today: 3 of 5 used, reserve 1, 0 left after this one
-  note: Code competition: no file check.
+  note: Version alice/demo-notebook v1 finished and wrote submission.csv.
 DRY RUN: nothing was sent.
 Add --yes (MCP: confirm=true) to send it.
 
@@ -75,13 +79,13 @@ Read [SAFETY.md](SAFETY.md) for the plain-language version. In short:
 
 - It only talks to Kaggle's official API, through the official `kaggle` package.
 - It never reads, stores or sends your API token. The `kaggle` package handles login.
-- No telemetry and no other network calls. (Tests check that only one file can reach the network, and that running
-  every command never opens a Kaggle credentials file.)
+- No telemetry and no other network calls, except a webhook you set up yourself for `ck watch`. (Tests check that
+  only one file can reach the network, and that running every command never opens a Kaggle credentials file.)
 - Guards are always on: the daily limit is re-checked live right before every submit, nothing is submitted twice, the
   file is checked against the competition's sample submission and must be inside your project folder, only one ck can
   submit at a time, and every submit is logged in `.ck/state.db`.
 - You stay in control: `reserve = N` keeps N slots free for you; `allow_submit = false` makes ck read-only.
-- It is small and readable: about 2,600 lines of Python, standard library plus the `kaggle` and `mcp` packages (`pip install compkeeper` includes the MCP server).
+- It is small and readable: about 4,500 lines of Python, standard library plus the `kaggle` and `mcp` packages (`pip install compkeeper` includes the MCP server).
 - Releases are built by GitHub Actions and published with PyPI Trusted Publishing and build provenance.
 
 ## Use with Claude Code, Claude Desktop, Codex, Cursor or VS Code
@@ -162,8 +166,9 @@ Always pass `--dir`. Desktop apps start the server in a folder of their own choo
 your `ck.toml`. If you forget, the tools still answer, with an error that says to add `--dir`. The server runs as
 you, so it uses the same Kaggle login as `ck` in your terminal; check that `ck status` works there first.
 
-Tools: `status`, `subs`, `lb_snap`, `lb_history`, `check_submission`, `fill_plan`, `submit`, `log`. The `submit` tool
-returns a plan unless the agent passes `confirm=true`; then it submits on its own, with the same guards as the CLI.
+Tools: `status`, `profile`, `subs`, `watch`, `recap`, `picks`, `lb_snap`, `lb_history`, `check_submission`,
+`fill_plan`, `submit`, `log`. The `submit` tool returns a plan unless the agent passes `confirm=true`; then it submits
+on its own, with the same guards as the CLI. The `watch` tool checks once and returns; it never waits or notifies.
 Agents can also use [skills/compkeeper/SKILL.md](skills/compkeeper/SKILL.md), [AGENTS.md](AGENTS.md) and
 [llms.txt](llms.txt). To keep slots away from your agent, set `reserve = 2` in `ck.toml`; to stop all submitting,
 set `allow_submit = false`.
@@ -186,6 +191,7 @@ submit for me: checks before anything is sent, and a record of what happened.
 | Slots left | Kaggle refuses once you hit the limit, but nothing stops an agent using all of today's slots | re-checks the live count right before each send and never uses the `reserve` slots you keep for yourself |
 | Same file sent twice | uses another slot | refused (keyed on the file's contents, or notebook + version) |
 | Broken file | uses a slot, then fails scoring | checked first against the sample submission: file type, columns, row count |
+| Notebook that crashed | uses a slot, then fails | refused until the saved version has finished and written the output file |
 | Two agents at once | both send | a lock lets only one ck submit at a time |
 | Timeout while sending | you have to guess if it went through | kept pending and matched against your Kaggle submissions list |
 | Who sent what | not recorded | `ck log`, with `--by` or the MCP client name |
@@ -201,12 +207,15 @@ ck demo                        # try it on invented data first (no Kaggle accoun
 
 mkdir my-comp && cd my-comp
 ck init titanic                # the name from the competition URL; you must have joined it
+ck profile                     # the rules ck found: kind, which way is better, picks, sample file
 ck status                      # slots left today, reset time, quota
 ck lb snap                     # save a leaderboard snapshot (run it daily)
 ck lb history --top 10         # your rank/score over time and the gap to #1 and #10
 
 ck submit preds.csv -m "first try"          # shows a plan only
 ck submit preds.csv -m "first try" --yes    # really sends it
+ck watch                                    # waits for the score, then prints it
+ck recap                                    # tomorrow morning: the day on one screen
 ```
 
 Python 3.11 to 3.14 on Windows, macOS and Linux (3.11 because the `kaggle` package needs it). `python -m compkeeper`
@@ -235,6 +244,10 @@ usually haven't joined the competition or accepted its rules yet: do that on the
 | `ck fill [--yes]` | uses today's unused slots from your queue file | only with `--yes` |
 | `ck lb snap` / `ck lb history [--top N]` | save / show leaderboard history | no |
 | `ck status` | slots used and left, reset countdown, pending scores, GPU/TPU quota | no |
+| `ck profile [--refresh]` | the competition's rules as ck sees them, where each came from, how to correct one | no |
+| `ck watch [--once]` | waits for pending submissions to score and reports each result | no |
+| `ck recap [--no-snap]` | slots, new results, best so far, rank change and deadlines on one screen | no |
+| `ck picks` | suggests your final picks and says what to click on Kaggle | no |
 | `ck subs [--sync]` | your submissions and scores; `--sync` records new scores | no |
 | `ck check FILE` | checks a file against the sample submission | no |
 | `ck log` | who submitted what and when (audit trail) | no |
@@ -273,16 +286,36 @@ Before any file is sent, ck checks (and `ck check FILE` runs only the check):
 - the file exists, is not empty, and is inside the project folder (people can pass `--allow-outside` to `ck submit` or
   `ck check`; agents and queue lines never can). Kaggle credential files (`kaggle.json`, `access_token`, anything in
   `~/.kaggle`) are always refused;
-- the file type matches the competition's sample submission (`.csv`, `.zip`, `.gz` or `.parquet` if it has no sample);
-- for CSV samples: the same column names (any order, upper/lower case ignored) and the same number of rows;
+- the file type is one the competition takes (`.csv`, `.zip`, `.gz` or `.parquet` unless its sample says otherwise);
+- the same column names as the sample submission (any order, upper/lower case ignored) and the same number of rows.
+  This works for CSV, a CSV inside a `.zip` or `.gz`, and Parquet;
 - a code competition takes a notebook (`-k`, `-v`), not a file.
 
-ck downloads `sample_submission.csv` once (read-only) and caches it in `.ck/`; use `ck check FILE --refresh` if the host
-changed it. Parquet sample files are only checked for file type in v0.1.
+ck finds the sample submission whatever it is called (`gender_submission.csv`, `SampleSubmissionStage2.csv`, a file
+in a subfolder), downloads it once (read-only) and caches its shape in `.ck/`; use `ck check FILE --refresh` if the
+host changed it. If a competition has several sample files, ck checks only the file type and says so in the result.
+Set `sample = "..."` in the `[profile]` table to pick one. If the sample is a folder (agent competitions), ck checks
+only the file type.
+
+### The notebook check
+
+For code competitions, Kaggle reruns the notebook version you submit on its hidden data. Before sending one, ck asks
+Kaggle whether that version finished and which files it wrote. It refuses a version that is still running, failed,
+was cancelled or doesn't exist, and one that didn't write the output file, and says how to fix it. Competitions that
+score through their own API have no output file, so ck only checks that the version finished. Set
+`check_notebook = false` in `ck.toml` if the check is wrong for a competition.
 
 Re-running the same notebook version is a new submission (scores vary by host): use `--again` / `again=true`, or a `daily` queue line.
 
 For code competitions, `output_file` in `ck.toml` names the file your notebook writes (`ck init` sets it from the sample submission, e.g. `submission.parquet`). `-f` on the command line, `output_file` in MCP, or `-f` on a queue line override it. If it is wrong Kaggle answers 400 and ck says so.
+
+### Interrupted submits
+
+### Late submissions
+
+Many competitions keep scoring submissions after the final deadline, but they don't count on the leaderboard. ck
+allows them while Kaggle does, uses the allowance Kaggle reports, and labels the plan "Late submission". Once Kaggle
+turns submissions off, ck refuses with a clear message.
 
 ### Interrupted submits
 
@@ -294,6 +327,66 @@ you retry. If some other new submission is listed there, ck keeps it pending and
 refusal from Kaggle (an HTTP 4xx error, or a failed upload) makes ck retry right away. `ck log` shows unclear
 outcomes as `unclear: check ck subs --sync`.
 
+## Every competition is different (`ck profile`)
+
+Kaggle competitions don't all work the same way. Some take a CSV, some a notebook, some an agent that plays games
+and gets a rating. In some a lower score is better. Some let you pick one final submission, some two, some none.
+`ck init` reads the competition's details, its rules and evaluation pages, its data file list and the leaderboard
+(all read-only), and `ck profile` shows what it found:
+
+```text
+$ ck profile
+santa-2026: Santa 2026 - The Elf Calculator
+  kind             file upload                                        (api)
+  scores           lower is better                                    (page)
+  metric           Santa 2026 Metric                                  (api)
+  daily limit      100                                                (api)
+  final picks      2                                                  (page)
+  final deadline   2027-01-28 23:59 UTC                               (api)
+  sample file      sample_submission.csv                              (api)
+  file types       .csv .gz .zip                                      (api)
+  ...
+```
+
+Each value says where it came from: `ck.toml`, `api`, `page` (the rules text), `leaderboard` (the order of the
+scores) or `default`. If one is wrong, set it in the `[profile]` table of `ck.toml` and it wins over everything else.
+ck reads the competition again once a week, or now with `ck profile --refresh`.
+
+## Watching for scores (`ck watch`)
+
+`ck watch` checks your submissions every two minutes (five for notebooks), prints each result as it comes in, and
+stops when nothing is pending. It waits longer between checks when nothing changes, and when Kaggle says it's busy.
+Ctrl-C stops it at any time. `ck watch --once` checks one time and exits, for cron jobs and agents.
+
+It reports scores (and whether one is your new best), failed reruns with Kaggle's reason, and "Replaced by Private
+Rerun". The first time it runs it only notes the results you already have. To be told elsewhere, add this to
+`ck.toml`:
+
+```toml
+[watch]
+desktop = true       # a desktop notification (Windows, macOS, or Linux with notify-send)
+webhook = "https://discord.com/api/webhooks/..."   # or a Slack incoming webhook
+```
+
+The webhook address works like a password: ck never prints or logs it, so keep `ck.toml` out of public repos.
+`--quiet` skips both for one run.
+
+## The day on one screen (`ck recap`)
+
+`ck recap` shows today's slots, new results since your last recap (the first one covers 24 hours), your best score
+so far (the right way round for the competition), your rank change since the last recap, and how long until each
+deadline. It saves a leaderboard snapshot as it goes; `--no-snap` skips that. `ck recap --json` gives the same as one
+object.
+
+## Final picks (`ck picks`)
+
+Near the deadline, `ck picks` suggests what to choose for the final score. The first pick is your best by the mean
+score: if you sent the same file or notebook version more than once, ck averages those reads and shows how much they
+varied. The second is a hedge: among submissions about as good as the best, the one whose predictions differ most
+from it (ck compares the CSV files if they are still on disk). Kaggle has no API for choosing final submissions, so
+ck tells you which ones to tick on the competition's Submissions page, and says when your current picks already
+match.
+
 ## Settings (`ck.toml`)
 
 ```toml
@@ -302,7 +395,18 @@ reserve = 0              # slots ck will never use
 allow_submit = true      # false = read-only
 fill_queue = "fill_queue.txt"
 output_file = "submission.csv"  # code competitions: file the notebook writes
+check_notebook = true    # code competitions: check the notebook version before sending it
 display_tz = "UTC"       # e.g. "America/Chicago"; only changes how times are shown
+
+[watch]
+desktop = false          # true: desktop notification for each result from ck watch
+# webhook = "https://..."  # Discord or Slack; keep this file private
+
+[profile]                # only to correct what ck detected (see ck profile)
+# direction = "lower"    # "higher" or "lower" is better
+# picks = 1              # how many final submissions you may select
+# sample = "SampleSubmissionStage2.csv"
+# file_types = [".csv", ".zip"]
 ```
 
 ## Your data
@@ -312,15 +416,12 @@ erase it. All times are stored in UTC.
 
 ## What's coming
 
-compkeeper is new (0.1.0 came out on 2026-12-27) and I'm still adding to it. These are the next things I'm planning,
-each with an issue where you can say what you'd want from it:
+compkeeper is new (0.1.0 came out on 2026-12-27; 0.2.0 added `ck profile`, `ck watch`, `ck recap`, `ck picks` and
+the notebook check) and I'm still adding to it. Next on the list:
 
-- `ck recap`: a summary of your rank and score curve at the end of a competition ([#5](https://github.com/James-Liebel/compkeeper/issues/5))
-- `ck watch`: snap and sync on a timer without setting up cron ([#6](https://github.com/James-Liebel/compkeeper/issues/6))
-- column and row checks for parquet sample submissions ([#7](https://github.com/James-Liebel/compkeeper/issues/7))
 - short docs pages for common Kaggle questions ([#8](https://github.com/James-Liebel/compkeeper/issues/8)) and a recording of `ck demo` ([#9](https://github.com/James-Liebel/compkeeper/issues/9))
-
-Notifications and several competitions in one project are on the list too. See [ROADMAP.md](ROADMAP.md) for what's
+- several competitions in one project
+- writing to simulation competitions (ck reads their ratings today, but sending agents is not tested yet) See [ROADMAP.md](ROADMAP.md) for what's
 planned and what isn't. If you want something else, [open an issue](https://github.com/James-Liebel/compkeeper/issues/new/choose)
 and tell me what you were trying to do.
 
