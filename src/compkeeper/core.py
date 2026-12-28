@@ -1196,6 +1196,11 @@ def _limit_error(ctx: Context, slots: Slots) -> LimitError:
             id="limit.daily",
             retry_after_s=left,
         )
+    if ctx.cfg.reserve >= limit:
+        return LimitError(
+            f"Daily limit is {limit} and reserve is {ctx.cfg.reserve}, so ck has no slot it may use today.",
+            "Lower 'reserve' in ck.toml to let ck send (0 keeps every slot available). Check with: ck status",
+        )
     return LimitError(
         f"Only the reserved slots are left: {used} of {limit} used, reserve is {ctx.cfg.reserve}.",
         "Lower 'reserve' in ck.toml to use them, or wait for the reset at 00:00 UTC. Check with: ck status",
