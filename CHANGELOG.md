@@ -4,6 +4,8 @@ All notable changes. Versions follow SemVer. Store changes always ship a migrati
 
 ## Unreleased
 
+- The licence files said "Copyright 2018 Kaggle Inc" in the appendix, copied by mistake from the template. They
+  now say "Copyright 2026 James Liebel". compkeeper is independent and not made by Kaggle (see NOTICE).
 - MCP tool names changed; set `CK_MCP_LEGACY_NAMES=1` for the old ones. Every tool is now snake_case verb_noun
   with no short forms: `status` is `get_submission_budget`, `subs` is `list_submissions`, `lb_snap` is
   `save_leaderboard_snapshot`, `watch` is `fetch_submission_results`, `monitor` is `get_monitor_state`, `submit` is
