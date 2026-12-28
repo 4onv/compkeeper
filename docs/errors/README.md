@@ -9,6 +9,7 @@ it means and how to fix it, with and without ck.
 | 401 Unauthorized | [401-unauthorized.md](401-unauthorized.md) |
 | 403 Forbidden / you may need to accept its rules first | [403-forbidden-accept-rules.md](403-forbidden-accept-rules.md) |
 | How many submissions do I have left today | [submissions-left-today.md](submissions-left-today.md) |
+| What each line of `ck status` means | [../reading-ck-status.md](../reading-ck-status.md) |
 | Daily submission limit reached | [../kaggle-daily-submission-limit.md](../kaggle-daily-submission-limit.md) |
 | Maximum batch GPU session count of N reached | [maximum-batch-gpu-session-count.md](maximum-batch-gpu-session-count.md) |
 | How much GPU quota do I have left | [gpu-quota-left.md](gpu-quota-left.md) |

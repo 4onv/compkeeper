@@ -11,6 +11,7 @@
 - [SAFETY](SAFETY.md): what ck can and cannot do, each guard and its test, how to verify a release
 - [Agent skill](skills/compkeeper/SKILL.md): how an agent should use ck
 - [Agents guide](docs/agents.md): Claude Code plugin, AGENTS.md note, the monitor tool, keeping state fresh
+- [Reading ck status](docs/reading-ck-status.md): what each line of `ck status` means
 - [Kaggle errors](docs/errors/README.md): one page per Kaggle error message, and every ck error id
 - [AGENTS.md](AGENTS.md): short rules for agents using or editing this repo
 - [Scheduling](docs/scheduling.md): `ck service` for watching, cron or Task Scheduler for daily jobs

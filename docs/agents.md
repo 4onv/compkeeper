@@ -34,7 +34,8 @@ Other clients: see the MCP section of the [README](../README.md#use-with-claude-
 
 ## What the agent should do
 
-1. `recap` at the start of a session, `profile` once per competition.
+1. `recap` at the start of a session, `profile` once per competition. What the status numbers mean:
+   [reading-ck-status.md](reading-ck-status.md).
 2. `check_submission`, then `submit` without `confirm` to get the plan. `confirm=true` only after the person agrees.
 3. After a submit or a notebook push, `monitor` every few minutes with `since=<cursor>`. While a `ck watch` or
    `ck service` keeps the state fresh, it makes no Kaggle call. `allowed_now` says whether a submit or a GPU run is
