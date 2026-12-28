@@ -141,17 +141,38 @@ def _deadline_alerts(ctx: Context, st: dict) -> list[dict]:
 # ---------------------------------------------------------------------------
 # notifications
 # ---------------------------------------------------------------------------
+def _undelivered(ctx: Context, first: list[dict]) -> list[dict]:
+    """Every alert logged since the last delivery, whichever command logged it (ck kernels, ck watch --state and
+    the MCP tools log alerts too, but only ck watch and ck service notify). Kept apart from "seen": an alert is
+    seen once when it is logged, and delivered once here."""
+    cursor = ctx.store.get_state("notified_cursor")
+    if cursor is None:  # first delivery in this folder: start from this check's alerts, not from old history
+        ids = [a["id"] for a in first if a.get("id")]
+        cursor = min(ids) - 1 if ids else ctx.store.last_event_id()
+    rows = ctx.store.events_after(int(cursor), (ALERT_KIND,), ctx.cfg.competition, 500)
+    if rows:
+        ctx.store.put_state("notified_cursor", rows[-1]["id"], iso(ctx.now()))
+    elif ctx.store.get_state("notified_cursor") is None:
+        ctx.store.put_state("notified_cursor", int(cursor), iso(ctx.now()))
+    return [{"id": r["id"], **r["data"]} for r in rows]
+
+
 def deliver(
     ctx: Context,
-    alerts: list[dict],
+    alerts: list[dict] | None = None,
     desktop: Callable[[str], bool] | None = None,
     webhook: Callable[[str, str], bool] | None = None,
+    skip: bool = False,
 ) -> dict:
-    """Send the alerts [watch] notify asks for, unless it's quiet hours: then hold them for one digest later."""
+    """Send the alerts [watch] notify asks for, unless it's quiet hours: then hold them for one digest later.
+    Sends every alert not delivered yet (`alerts` only seeds the very first cursor). skip: mark them delivered."""
     desktop = desktop or notify.desktop
     webhook = webhook or post_webhook
+    pending = _undelivered(ctx, alerts or [])
+    if skip:
+        return {"sent": 0, "held": 0, "quiet": False, "skipped": len(pending)}
     notify_list = list(ctx.cfg.get("watch.notify"))
-    wanted = [a for a in alerts if userconf.wants(notify_list, a["type"])]
+    wanted = [a for a in pending if userconf.wants(notify_list, a["type"])]
     held = ctx.store.get_state("held_alerts") or []
     local = in_zone(ctx.now(), ctx.cfg.display_tz)
     quiet = userconf.in_quiet_hours(ctx.cfg.get("watch.quiet_hours"), local.hour * 60 + local.minute)
@@ -225,7 +246,7 @@ def run(
                     continue
                 checks += 1
                 alerts += last["alerts"]
-                last["notified"] = {"sent": 0} if quiet else deliver(ctx, last["alerts"], **send)
+                last["notified"] = deliver(ctx, last["alerts"], skip=quiet, **send)
                 idle = last["pending"] == 0 and last["active_kernels"] == 0
                 done = once or (idle and not forever) or (max_checks is not None and checks >= max_checks)
                 if forever:

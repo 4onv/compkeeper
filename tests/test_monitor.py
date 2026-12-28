@@ -61,13 +61,15 @@ def test_notify_list_filters_and_quiet_hours_hold_then_send_one_digest(env):
     sent = []
     send = {"desktop": lambda text: sent.append(text) or True}
     alerts = [
-        {"type": "kernel.error", "text": "Failed: alice/train v1."},
-        {"type": "kernel.running", "text": "Running: alice/train v2"},
+        monitor.record_alert(env.ctx, "kernel.error", "v1", "Failed: alice/train v1."),
+        monitor.record_alert(env.ctx, "kernel.running", "v2", "Running: alice/train v2"),
     ]
     held = monitor.deliver(env.ctx, alerts, **send)  # 12:00 UTC: quiet
     assert held == {"sent": 0, "held": 1, "quiet": True} and sent == []
     env.advance(hours=2)
-    out = monitor.deliver(env.ctx, [{"type": "kernel.error", "text": "Failed: alice/train v3."}], **send)
+    out = monitor.deliver(
+        env.ctx, [monitor.record_alert(env.ctx, "kernel.error", "v3", "Failed: alice/train v3.")], **send
+    )
     assert out["sent"] == 4 and len(sent) == 1
     assert sent[0].startswith("example-comp: While quiet hours were on (1):") and "v3" in sent[0]
     assert "Running" not in sent[0]
@@ -138,3 +140,26 @@ def test_cli_watch_state_matches_the_mcp_shape(env, capsys):
     assert {"allowed_now", "alerts", "cursor", "fresh", "slots"} <= set(d)
     assert main(["--dir", str(env.root), "watch", "--state"], adapter=env.fake) == 0
     assert "Submit now: yes" in capsys.readouterr().out
+
+
+def test_alerts_logged_by_a_read_still_reach_the_notifier(env):
+    """Review S1: an alert first logged by ck kernels / MCP monitor never reached the desktop or webhook."""
+    from compkeeper import kernels
+
+    settings(env, watch__desktop=True)
+    sent = []
+    send = {"desktop": lambda text: sent.append(text) or True}
+    monitor.run(env.ctx, once=True, send=send)  # a first watch run sets the delivery cursor
+    run = env.fake.add_run("alice/train", 1, "running")
+    kernels.track(env.ctx, "alice/train/v1")
+    kernels.check(env.ctx)
+    run.status, run.log = "complete", ""
+    assert "kernel.complete" in types(kernels.listing(env.ctx)["alerts"])  # a read logs it first
+    monitor.run(env.ctx, once=True, send=send)
+    assert len(sent) == 1 and "Finished: alice/train v1" in sent[0]
+    monitor.run(env.ctx, once=True, send=send)
+    assert len(sent) == 1  # once
+    monitor.record_alert(env.ctx, "kernel.error", "x", "Failed: x")
+    monitor.run(env.ctx, once=True, quiet=True, send=send)  # --quiet marks it delivered without sending
+    monitor.run(env.ctx, once=True, send=send)
+    assert len(sent) == 1
