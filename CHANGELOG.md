@@ -2,7 +2,7 @@
 
 All notable changes. Versions follow SemVer. Store changes always ship a migration.
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-28)
 
 ck now works with any Kaggle competition, and helps with the daily routine.
 
