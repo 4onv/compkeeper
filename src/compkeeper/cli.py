@@ -10,9 +10,9 @@ import os
 import sys
 from pathlib import Path
 
-from . import SCHEMA, __version__, core, notify, render
+from . import SCHEMA, __version__, core, monitor, render
 from . import kernels as kernels_mod
-from .adapter import KaggleAdapter, post_webhook
+from .adapter import KaggleAdapter
 from .config import Config, load, write_default
 from .errors import EXIT_OK, CkError, UsageError
 from .store import Store
@@ -75,10 +75,19 @@ def build_parser() -> argparse.ArgumentParser:
     add("status", "Slots left today, reset time, pending scores, GPU/TPU quota")
     sp = add("profile", "This competition's rules as ck sees them, where each came from, and how to correct them")
     sp.add_argument("--refresh", action="store_true", help="read the rules from Kaggle again (read-only)")
-    sp = add("watch", "Wait for pending submissions to score, then report each result (Ctrl-C stops)")
-    sp.add_argument("--once", action="store_true", help="check one time and exit (for cron jobs and agents)")
+    sp = add("watch", "Watch submissions, notebook runs, quota and deadlines; report each change (Ctrl-C stops)")
+    sp.add_argument("--once", action="store_true", help="check one time and exit (for ck service, cron and agents)")
+    sp.add_argument("--forever", action="store_true", help="keep checking even when nothing is pending")
+    sp.add_argument("--only", help="check only some parts: subs, kernels, quota, deadlines (comma-separated)")
     sp.add_argument("--interval", type=int, help="seconds between checks (default 120, 300 for notebooks; min 60)")
     sp.add_argument("--quiet", action="store_true", help="no desktop or webhook message this time, only the terminal")
+    sp.add_argument(
+        "--state", action="store_true", help="print the saved state and new alerts (what MCP monitor gives)"
+    )
+    sp.add_argument("--since", type=int, help="--state: alerts after this cursor (from the last --state)")
+    sp.add_argument("--max-age", type=int, help="--state: check Kaggle first if the state is older (default 900 s)")
+    sp.add_argument("--refresh", action="store_true", help="--state: check Kaggle first, however fresh")
+    sp.add_argument("--limit", type=int, default=20, help="--state: at most this many alerts (default 20)")
     sp = add("recap", "The day on one screen: slots, new results, best so far, rank change, deadlines")
     sp.add_argument("--no-snap", action="store_true", help="don't read the leaderboard; use the last saved one")
     add("picks", "Suggest your final picks (best by repeat reads, plus a hedge) and say what to click on Kaggle")
@@ -123,22 +132,20 @@ def make_context(root: Path, adapter=None, flags: dict | None = None) -> core.Co
 
 
 def _watch(ctx: core.Context, a) -> dict:
-    """`ck watch`: print each result as it comes in, and pass it on to the desktop and webhook if ck.toml says so."""
+    """`ck watch`: print each change as it comes in; notify per [watch] settings (quiet hours hold them)."""
+    if a.state:
+        return monitor.view(ctx, a.since, a.max_age, a.refresh, a.limit)
     tz = ctx.cfg.display_tz
 
     def report(d: dict) -> None:
-        text = render.watch_check(d, tz)
+        text = render.monitor_check(d, tz)
         if text and not a.json:
             print(text, flush=True)
-        events = d.get("events") or []
-        if events and not a.quiet:
-            message = "\n".join(f"{ctx.cfg.competition}: {e['text']}" for e in events)
-            if ctx.cfg.watch_desktop:
-                notify.desktop(message)
-            if ctx.cfg.watch_webhook and not post_webhook(ctx.cfg.watch_webhook, message):
-                print("Could not post to the webhook in ck.toml (check the address).", file=sys.stderr)
+        if (d.get("notified") or {}).get("webhook_ok") is False:
+            print("Could not post to the webhook (check the address in your settings).", file=sys.stderr)
 
-    return core.watch(ctx, a.once, a.interval, report)
+    only = monitor.parse_only(a.only)
+    return monitor.run(ctx, a.once, a.forever, a.interval, only, report, quiet=a.quiet)
 
 
 # Every command that works on a competition folder: how to call core with the parsed arguments, and how to
@@ -147,7 +154,7 @@ def _watch(ctx: core.Context, a) -> dict:
 COMMANDS = {
     "status": (lambda ctx, a: core.status(ctx), render.status),
     "profile": (lambda ctx, a: core.profile(ctx, a.refresh), render.profile),
-    "watch": (_watch, render.watch),
+    "watch": (_watch, lambda d, tz: render.watch_state(d, tz) if "allowed_now" in d else render.watch(d, tz)),
     "recap": (lambda ctx, a: core.recap(ctx, not a.no_snap), render.recap),
     "picks": (lambda ctx, a: core.picks(ctx), render.picks),
     "subs": (lambda ctx, a: core.subs(ctx, a.sync, a.n), render.subs),

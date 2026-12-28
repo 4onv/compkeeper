@@ -467,3 +467,47 @@ def kernels_history(d: dict, tz: str) -> str:
 
 def show_alert(a: dict, tz: str) -> str:
     return f"{show(parse_iso(a['time_utc']), tz)}  {a['text']}"
+
+
+def monitor_check(d: dict, tz: str) -> str:
+    """One `ck watch` check: each new alert, then what's still going (only when something is)."""
+    if "error" in d:
+        e = d["error"]
+        return f"{e['message']} Next check in {human_delta(d['next_check_s'])}."
+    lines = [show_alert(a, tz) for a in d["alerts"]]
+    going = []
+    if d["pending"]:
+        going.append(f"{d['pending']} submission(s) scoring")
+    if d["active_kernels"]:
+        going.append(f"{d['active_kernels']} notebook run(s) queued or running")
+    if going and d.get("next_check_s"):
+        lines.append(f"{', '.join(going)}; next check in {human_delta(d['next_check_s'])}")
+    held = (d.get("notified") or {}).get("held")
+    if held and (d.get("notified") or {}).get("quiet"):
+        lines.append(f"(quiet hours: {held} notification(s) held for later)")
+    return "\n".join(lines)
+
+
+def watch_state(d: dict, tz: str) -> str:
+    """`ck watch --state`: the saved state, what's allowed now, and alerts after the cursor."""
+    age = "checked just now" if d["checked_now"] else f"saved {human_delta(d['age_s'])} ago"
+    s, al = d["slots"], d["allowed_now"]
+    lines = [f"{d['competition']}: state as of {show(parse_iso(d['as_of']), tz)} ({age})"]
+    sub = "yes" if al["submit"]["ok"] else f"no ({al['submit']['why_not']})"
+    lines.append(f"Submit now: {sub}  slots {s['used_today']}/{s['daily_limit']} used, {s['usable_now']} usable")
+    for acc in ("gpu", "tpu"):
+        p = al["push"][acc]
+        hours = "?" if p["hours_usable"] is None else f"{p['hours_usable']:g}h"
+        ok = "yes" if p["ok"] else f"no ({p['why_not']})"
+        lines.append(
+            f"{acc.upper()} run now: {ok}  {hours} usable, {p['sessions_free']}/{p['session_cap']} sessions free"
+        )
+    if d["pending_submissions"]:
+        lines.append(f"Scoring: {d['pending_submissions']}")
+    for k in d["kernels_active"]:
+        lines.append(f"Notebook: {k['ref']} v{k['version']} {k['status']}")
+    lines += [show_alert(a, tz) for a in d["alerts"]]
+    lines.append(
+        f"cursor {d['cursor']}" + (" (more: ck watch --state --since " + str(d["cursor"]) + ")" if d["more"] else "")
+    )
+    return "\n".join(lines)

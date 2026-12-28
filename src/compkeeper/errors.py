@@ -17,6 +17,7 @@ IDS = {
     "usage": "A command or option was wrong.",
     "usage.no_config": "No ck.toml in this folder or above it.",
     "usage.exists": "ck.toml (or another file ck would write) already exists.",
+    "usage.watch_running": "Another ck watch is already running for this folder.",
     "config.bad": "ck.toml or user.toml has a wrong value.",
     "file.check": "The file failed the pre-submit check (missing, empty, outside the folder, wrong type or shape).",
     "notebook.not_finished": "The notebook version is still queued or running.",

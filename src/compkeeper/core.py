@@ -518,10 +518,11 @@ def _watch_event(s: Submission, new_best: bool, direction: str, rating: bool) ->
 DIRECTION_WORDS = {"higher": "higher is better", "lower": "lower is better", "unknown": "direction unknown"}
 
 
-def watch_check(ctx: Context) -> dict:
+def watch_check(ctx: Context, items: list[Submission] | None = None) -> dict:
     """One check: which of your submissions finished since the last check. Reads Kaggle; writes only .ck/."""
     prof = ctx.profile()
-    items = ctx.adapter.submissions(ctx.cfg.competition)  # the newest 100: anything still pending is among them
+    if items is None:
+        items = ctx.adapter.submissions(ctx.cfg.competition)  # the newest 100: anything still pending is among them
     _record_scores(ctx, items)
     seen = {
         r["dedupe_key"]

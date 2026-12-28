@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 
 from compkeeper import adapter as adapter_mod
-from compkeeper import cli, core
+from compkeeper import cli, core, monitor
 from compkeeper.config import load
 from compkeeper.errors import ApiError, UsageError
 
@@ -108,7 +108,7 @@ def test_cli_watch_once_prints_and_posts_to_the_webhook_without_logging_it(env, 
     assert load(env.root).watch_webhook == secret
     env.fake.metric = "AUC"
     posted = []
-    monkeypatch.setattr(cli, "post_webhook", lambda url, text: posted.append((url, text)) or True)
+    monkeypatch.setattr(monitor, "post_webhook", lambda url, text: posted.append((url, text)) or True)
     core.watch_check(env.ctx)
     finish(pending(env, "night run"), 0.8)
     assert cli.main(["--dir", str(env.root), "watch", "--once"], adapter=env.fake) == 0
