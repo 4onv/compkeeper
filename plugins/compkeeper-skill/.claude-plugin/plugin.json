@@ -16,5 +16,6 @@
     "leaderboard",
     "notebooks",
     "gpu-quota"
-  ]
+  ],
+  "icon": "./icon.png"
 }

@@ -1,7 +1,8 @@
 # compkeeper plugin
 
 ```
-/plugin install compkeeper --marketplace James-Liebel/compkeeper
+/plugin marketplace add James-Liebel/compkeeper
+/plugin install compkeeper@compkeeper
 ```
 
 Kaggle competitions in Claude Code. This plugin adds the compkeeper skill and the `ck` MCP server, so Claude checks

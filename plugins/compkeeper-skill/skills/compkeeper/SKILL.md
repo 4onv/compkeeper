@@ -1,15 +1,13 @@
 ---
 name: compkeeper
 description: >
-  Kaggle competition helper. Use when working on a Kaggle competition: before
-  running `kaggle competitions submit`, when asked how many submissions are
-  left today, after a 429 Too Many Requests or a daily submission limit error,
-  to check a submission file against the sample, to submit a code competition
-  notebook, to watch a notebook run on Kaggle (queued, running, failed, its
-  log), to see GPU or TPU quota left, for leaderboard history over time, or to
-  choose final submissions. Uses the `ck` (compkeeper) command or its MCP
-  tools: guarded submits under the daily limit with a reserve and no double
-  submits, notebook run monitoring, quota, daily recap. Not made by Kaggle.
+  Kaggle competition helper: use it whenever you work on a Kaggle competition,
+  and before you run `kaggle competitions submit`. It covers submissions left
+  today and the daily limit (including after a 429), checking a file against
+  the sample, code competition notebook submits, notebook runs on Kaggle
+  (queued, failed, their logs), GPU or TPU quota, leaderboard history and
+  choosing final submissions, through the `ck` (compkeeper) command or its MCP
+  tools. Not made by Kaggle.
 ---
 
 # compkeeper (`ck`)
@@ -65,8 +63,8 @@ project folder.
 - Every JSON result has `"schema": "ck/1"` and `"ok"`. Errors have `error.id` (like `limit.daily`,
   `auth.not_joined`, `api.rate_limited`), `error.message` and `error.fix`. Do the fix; don't work around a refusal.
   Error list: https://github.com/James-Liebel/compkeeper/blob/main/docs/errors/README.md
-- Exit codes: 0 ok, 1 doctor found a failure, 2 usage, 3 not logged in / not joined, 4 limit or reserve reached,
-  5 Kaggle error.
+- Exit codes: 0 ok, 1 unexpected bug or `ck doctor` found a failure, 2 usage, 3 not logged in / not joined,
+  4 limit or reserve reached, 5 Kaggle error.
 - Don't edit `ck.toml` or `user.toml` (reserve, allow_submit, quota reserves, [watch], [profile]). Those are the
   person's controls.
 - Files must be inside the project folder and match the sample file type; Kaggle credential files are always

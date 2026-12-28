@@ -1,7 +1,8 @@
 # compkeeper skill
 
 ```
-/plugin install compkeeper-skill --marketplace James-Liebel/compkeeper
+/plugin marketplace add James-Liebel/compkeeper
+/plugin install compkeeper-skill@compkeeper
 ```
 
 A skill for Kaggle competition work. When Kaggle comes up, it tells Claude to use `ck` (compkeeper) instead of raw

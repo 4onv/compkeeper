@@ -130,7 +130,8 @@ folder. On Windows, forward slashes work in JSON (`C:/Users/you/my-comp`).
 Claude Code, as a plugin (the skill plus the MCP server; the server uses the folder Claude Code was opened in):
 
 ```
-/plugin install compkeeper --marketplace James-Liebel/compkeeper
+/plugin marketplace add James-Liebel/compkeeper
+/plugin install compkeeper@compkeeper
 ```
 
 Claude Code, just the server:
@@ -387,9 +388,11 @@ prints each change as it comes in, and stops when no submission is scoring and n
 `--forever` keeps going, `--once` checks one time (for timers and agents), `--only subs,kernels` picks parts.
 Only one `ck watch` runs per folder.
 
-Notebook runs: ck watches the versions you track and your notebooks that ran in the last day. When a run ends it
-saves the log (tokens and keys masked) and the outputs you want under `.ck/kernels/<owner>__<notebook>/v<N>/`, and
-tells you if the log has errors or a secret in it. It never cancels or deletes a run.
+Notebook runs: ck watches the versions you track. With `discover = true` under `[kernels]` in one folder's ck.toml it
+also picks up your notebooks that ran in the last day (it covers the whole account, so turn it on in one folder
+only). When a run ends it saves the log and the outputs you want under `.ck/kernels/<owner>__<notebook>/v<N>/`,
+masks tokens and keys in the log and in text outputs, and tells you if it found errors or a secret. It never cancels
+or deletes a run.
 
 ```text
 $ ck kernels track alice/demo-notebook
@@ -431,7 +434,7 @@ To be told elsewhere, set it in `ck.toml` or, for every competition at once, in 
 desktop = true       # a desktop notification (Windows, macOS, or Linux with notify-send)
 webhook = "https://discord.com/api/webhooks/..."   # or a Slack incoming webhook
 notify = ["submission", "kernel.error", "kernel.complete", "quota.low", "deadline"]
-quiet_hours = "23:00-07:00"   # held, then sent as one message
+quiet_hours = "23:00-07:00"   # your computer's own time; held, then sent as one message
 ```
 
 The webhook address works like a password: ck never prints or logs it, so keep it out of public repos. `--quiet`
@@ -448,7 +451,8 @@ ck service uninstall --yes
 
 It runs `ck watch --once` every 10 minutes (`[watch] interval`) for your user only, with no window on Windows, and
 writes to `.ck/service.log`. It never touches a file or task it didn't make. Without systemd it prints the crontab
-line to add yourself. More in [docs/scheduling.md](docs/scheduling.md).
+line to add yourself. Install ck for good first (`pip install compkeeper` or `uv tool install compkeeper`):
+it refuses to point a timer at uvx's temporary copy. More in [docs/scheduling.md](docs/scheduling.md).
 
 ## The day on one screen (`ck recap`)
 

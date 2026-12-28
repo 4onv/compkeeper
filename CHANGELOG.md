@@ -7,17 +7,19 @@ All notable changes. Versions follow SemVer. Store changes always ship a migrati
 ck now watches everything around your submissions too: notebook runs, GPU/TPU quota and deadlines, on a timer if you
 want, with one saved state that agents read without calling Kaggle.
 
-- `ck kernels`: track notebook versions (`ck kernels track owner/notebook`) and your runs from the last day. See
-  queued, running and ended, how long each waited or ran, and `ck kernels history` for every version ck has seen.
-  When a run ends ck fetches its log and the outputs you choose (`[kernels] fetch`, up to `fetch_max_mb`) into
-  `.ck/kernels/<owner>__<notebook>/v<N>/`, keeps the newest `keep_versions`, scans the log for errors and for tokens
-  and keys, and masks them in everything it saves or prints. It never cancels, deletes or pushes a notebook.
+- `ck kernels`: track notebook versions (`ck kernels track owner/notebook`), and with `[kernels] discover = true` in
+  one folder, your runs from the last day. See queued, running and ended, how long each waited or ran, and
+  `ck kernels history` for every version ck has seen. When a run ends ck fetches its log and the outputs you choose
+  (`[kernels] fetch`, up to `fetch_max_mb`) into `.ck/kernels/<owner>__<notebook>/v<N>/`, keeps the newest
+  `keep_versions`, scans the log for errors, and masks tokens and keys (the list is in SAFETY.md) in the log and in
+  text outputs. It never cancels, deletes or pushes a notebook.
 - `ck quota`: GPU and TPU hours used, held by running sessions, left, your reserve and what's usable, the weekly
   reset in UTC and your zone, this week's hours per notebook and whether you run out before the reset.
 - `ck watch` is now the monitor: submissions, notebook runs, quota (every 30 minutes) and deadlines (48, 24 and 3
   hours before, with a final picks reminder) in one check. Each alert is logged once. `--forever`, `--only`, and one
   watcher per folder. `[watch] notify` picks which alerts reach the desktop or webhook, and `quiet_hours` holds them
-  for one message later. `ck watch --state` prints the saved state, alerts after a cursor and `allowed_now`.
+  for one message later (in your computer's own time). Alerts reach the notifier even when `ck kernels` or an agent's
+  `monitor` call saw them first. `ck watch --state` prints the saved state, alerts after a cursor and `allowed_now`.
 - `ck service install|uninstall|status`: `ck watch --once` on a timer with Windows Task Scheduler (no window),
   macOS launchd or a Linux systemd user timer (or the crontab line to add). User scope only, plan unless `--yes`,
   never touches a file or task it didn't make. Closes #6.

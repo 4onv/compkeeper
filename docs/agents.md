@@ -21,10 +21,11 @@ server answer without a Kaggle login.
 
 ## Claude Code
 
-As a plugin (skill plus the MCP server, needs `uv`):
+As a plugin (skill plus the MCP server, needs `uv`), from Claude Code:
 
 ```
-/plugin install compkeeper --marketplace James-Liebel/compkeeper
+/plugin marketplace add James-Liebel/compkeeper
+/plugin install compkeeper@compkeeper
 ```
 
 Or only the MCP server: `claude mcp add compkeeper -- ck mcp`. Without `--dir`, `ck mcp` uses the folder Claude Code
