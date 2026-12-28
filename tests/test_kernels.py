@@ -155,3 +155,72 @@ def test_scan_reads_plain_text_and_json_lines_and_masks_many_kinds():
     red = scan.redact(" ".join(keys))
     assert all(k not in red for k in keys)
     assert [e["kind"] for e in scan.find_errors("ok\nKilled\nValueError: bad\n")] == ["killed", "exception"]
+
+
+def test_env_style_keys_are_masked_and_raise_a_secret_alert(env):
+    """Review B2: KAGGLE_KEY=<32 hex> from `!env` or print(os.environ) used to leak unmasked."""
+    hexkey = "0123456789abcdef0123456789abcdef"
+    lines = [
+        f"KAGGLE_KEY={hexkey}",
+        f"export KAGGLE_KEY='{hexkey}'",
+        f"WANDB_API_KEY={hexkey}01234567",
+        f"environ({{'KAGGLE_KEY': '{hexkey}', 'OPENAI_API_KEY': 'abcdefghijklmnopqrstu'}})",
+    ]
+    for line in lines:
+        red = scan.redact(line)
+        assert hexkey not in red and "abcdefghijklmnopqrstu" not in red, red
+        assert scan.find_secrets(line), line
+    assert scan.redact(lines[0]).startswith("KAGGLE_KEY=")  # the name stays, the value is masked
+    for harmless in ("TOKENIZER_PATH=/kaggle/input/tok", "eos_token_id: 151645", "max_tokens=4096", "pad_token: <|x|>"):
+        assert scan.redact(harmless) == harmless and scan.find_secrets(harmless) == []
+    assert len(scan.find_secrets(f'{{"key": "{hexkey}"}}')) == 1  # one value, one finding
+    run = env.fake.add_run("alice/train", 1, "running")
+    kernels.track(env.ctx, "alice/train/v1")
+    kernels.check(env.ctx)
+    run.status, run.log = "complete", log("start", *lines)
+    alerts = kernels.check(env.ctx)["alerts"]
+    assert "kernel.secret" in [a["type"] for a in alerts] and hexkey not in json.dumps(alerts)
+    saved = (env.root / ".ck" / "kernels" / "alice__train" / "v1" / "log.txt").read_text(encoding="utf-8")
+    assert hexkey not in saved
+
+
+def test_output_names_that_would_leave_the_run_folder_are_skipped(env):
+    """Review B3: on Windows, D:/x.csv or C:x passed the POSIX-only check and joinpath reset the drive."""
+    bad = [
+        "D:/abs/escape.csv",
+        "C:x.csv",
+        "C:\\x\\y.csv",
+        "\\\\server\\share\\a.csv",
+        "//server/share/a.csv",
+        "..\\up.csv",
+        "a/../../up.csv",
+        "/etc/x.csv",
+        "ok.csv:stream.csv",
+        "CON.csv",
+        "nul",
+        "sub/aux.txt",
+        "trail.csv.",
+        "ctrl\x01.csv",
+    ]
+    for name in bad:
+        assert kernels._safe_name(name) is None, name
+    assert str(kernels._safe_name("sub\\dir/./ok.csv")) == "sub/dir/ok.csv"
+    run = env.fake.add_run("alice/train", 1, "complete", log=log("ok"))
+    run.files = {name: b"x" for name in bad} | {"good.csv": b"id\n1\n"}
+    kernels.fetch(env.ctx, "alice/train/v1")
+    urls = [u.rsplit("/", 1)[1] for u in env.fake.downloaded]
+    assert urls == ["good.csv"]
+    manifest = json.loads((env.root / ".ck/kernels/alice__train/v1/manifest.json").read_text(encoding="utf-8"))
+    assert {s["name"] for s in manifest["skipped"] if s["why"] == "unsafe path"} >= {"D:/abs/escape.csv", "C:x.csv"}
+
+
+def test_text_outputs_are_masked_too(env):
+    """Review S5: a train.log written to /kaggle/working carried the same tokens as the run's log."""
+    hexkey = "0123456789abcdef0123456789abcdef"
+    run = env.fake.add_run("alice/train", 1, "complete", log=log("ok"))
+    run.files = {"train.log": f"step 1\nKAGGLE_KEY={hexkey}\n".encode(), "preds.csv": b"id\n1\n"}
+    out = kernels.fetch(env.ctx, "alice/train/v1")
+    saved = (env.root / ".ck/kernels/alice__train/v1/train.log").read_text(encoding="utf-8")
+    assert hexkey not in saved and "KAGGLE_KEY=01234...ef" in saved
+    secret = next(a for a in out["alerts"] if a["type"] == "kernel.secret")
+    assert "train.log" in secret["text"] and hexkey not in json.dumps(out)

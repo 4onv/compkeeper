@@ -17,7 +17,7 @@ import json
 import re
 import shutil
 from datetime import timedelta
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import scan as scan_mod
 from .core import Context, record_alert
@@ -197,12 +197,45 @@ def _end_alert(ctx: Context, ref: str, v: int, status: str, failure: str, done: 
     return _alert(ctx, "kernel.error", ref, v, text, failure=why, last_lines=last, dir=done.get("dir"))
 
 
+WINDOWS_RESERVED = re.compile(r"(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$")
+
+
 def _safe_name(name: str) -> PurePosixPath | None:
-    """An output path that stays inside the version folder, or None."""
-    p = PurePosixPath(name.replace("\\", "/"))
-    if p.is_absolute() or ".." in p.parts or not p.parts:
+    """An output path that stays inside the version folder, or None. Checked with both POSIX and Windows rules:
+    no absolute path, no drive (D:/x, C:x), no UNC share (\\\\server\\share), no "..", no colon anywhere (a
+    Windows alternate data stream), no reserved device name (CON, NUL, COM1...), no control characters."""
+    if not name or any(ord(c) < 32 for c in name) or ":" in name:
         return None
-    return p
+    if PureWindowsPath(name).anchor or PurePosixPath(name).is_absolute() or name.startswith(("\\", "/")):
+        return None
+    p = PurePosixPath(name.replace("\\", "/"))
+    parts = [part for part in p.parts if part not in ("", ".")]
+    if not parts or any(part == ".." or WINDOWS_RESERVED.match(part) or part.endswith((" ", ".")) for part in parts):
+        return None
+    return PurePosixPath(*parts)
+
+
+def _inside(base: Path, target: Path) -> bool:
+    """The final, resolved path is inside base (follows any link already on disk)."""
+    try:
+        return target.resolve().is_relative_to(base.resolve())
+    except (OSError, ValueError):
+        return False
+
+
+TEXT_OUTPUTS = (".log", ".txt", ".json", ".md", ".yaml", ".yml", ".cfg", ".ini", ".env", ".out", ".err")
+TEXT_SCAN_MAX = 5 * 1024 * 1024
+
+
+def _mask_text_file(path: Path) -> list[dict]:
+    """Mask secrets in a fetched text output, in place. Returns what was found (masked)."""
+    if path.suffix.lower() not in TEXT_OUTPUTS or path.stat().st_size > TEXT_SCAN_MAX:
+        return []
+    text = path.read_text(encoding="utf-8", errors="replace")
+    found = scan_mod.find_secrets(text, limit=50)
+    if found:
+        path.write_text(scan_mod.redact(text), encoding="utf-8")
+    return found
 
 
 def _fetch(ctx: Context, ref: str, v: int, row=None) -> dict:
@@ -225,12 +258,21 @@ def _fetch(ctx: Context, ref: str, v: int, row=None) -> dict:
         if not any(fnmatch.fnmatch(rel.name, pat) or fnmatch.fnmatch(str(rel), pat) for pat in patterns):
             skipped.append({"name": f.name, "why": "not in [kernels] fetch"})
             continue
-        n = ctx.adapter.download(f.url, dest.joinpath(*rel.parts), budget)
+        target = dest.joinpath(*rel.parts)
+        if not _inside(dest, target) or not _inside(ctx.cfg.state_dir / "kernels", target):
+            skipped.append({"name": f.name, "why": "unsafe path"})
+            continue
+        n = ctx.adapter.download(f.url, target, budget)
         if n < 0:
             skipped.append({"name": f.name, "why": f"over the fetch_max_mb cap ({budget // (1024 * 1024)} MB)"})
             continue
         budget -= n
-        fetched.append({"name": str(rel), "bytes": n})
+        entry = {"name": str(rel), "bytes": n}
+        found = _mask_text_file(target) if target.is_file() else []
+        if found:
+            entry["secrets_masked"] = len(found)
+            result["secrets"] += [{**s, "file": str(rel)} for s in found]
+        fetched.append(entry)
     if row is not None and not result["runtime_s"] and row["running_since_utc"]:  # no times in the log: estimate
         result["runtime_s"] = (ctx.now() - parse_iso(row["running_since_utc"])).total_seconds()
     summary = {
@@ -253,8 +295,9 @@ def _fetch(ctx: Context, ref: str, v: int, row=None) -> dict:
                 "kernel.secret",
                 ref,
                 v,
-                f"Secret in the log of {ref} v{v}: {kinds} (line {first['line']}: {first['masked']}). "
-                "If the notebook is public, its log is public: revoke that key. ck masked it in what it saved.",
+                f"Secret in {first.get('file') or 'the log'} of {ref} v{v}: {kinds} (line {first['line']}: "
+                f"{first['masked']}). If the notebook is public, its log and outputs are public: revoke that key. "
+                "ck masked it in what it saved.",
                 secrets=result["secrets"],
             )
         )

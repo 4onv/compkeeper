@@ -11,8 +11,15 @@ from __future__ import annotations
 import json
 import re
 
-# Tokens and keys people print by accident. Order matters: the more specific pattern first.
+# Tokens and keys people print by accident. Order matters: the more specific pattern first. A pattern with a group
+# masks only the group (the value), so the variable's name stays readable.
 SECRETS = [
+    # KAGGLE_KEY=..., export WANDB_API_KEY=..., a dict repr with HF_TOKEN, db_password: ... (what `!env` and
+    # printing the environment show). The name must end in KEY, TOKEN, SECRET or PASSWORD; the value is 16+ characters.
+    (
+        "env_secret",
+        re.compile(r"(?i)\b[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)['\"]?\s*[=:]\s*['\"]?([A-Za-z0-9_\-./+]{16,})"),
+    ),
     ("kaggle_token", re.compile(r"KGAT_[A-Za-z0-9]{16,}")),
     ("kaggle_key", re.compile(r'(?<="key": ")[0-9a-f]{32}(?=")|(?<="key":")[0-9a-f]{32}(?=")')),
     ("huggingface", re.compile(r"\bhf_[A-Za-z0-9]{30,}")),
@@ -43,9 +50,21 @@ def mask(secret: str) -> str:
     return secret[:5] + "..." + secret[-2:]
 
 
+def _value(m: re.Match) -> str:
+    return m.group(1) if m.re.groups else m.group(0)
+
+
+def _masked(m: re.Match) -> str:
+    if not m.re.groups:
+        return mask(m.group(0))
+    start, end = m.span(1)
+    whole = m.group(0)
+    return whole[: start - m.start()] + mask(m.group(1)) + whole[end - m.start() :]
+
+
 def redact(text: str) -> str:
     for _, pattern in SECRETS:
-        text = pattern.sub(lambda m: mask(m.group(0)), text)
+        text = pattern.sub(_masked, text)
     return text
 
 
@@ -98,9 +117,14 @@ def find_errors(text: str, limit: int = 5) -> list[dict]:
 def find_secrets(text: str, limit: int = 10) -> list[dict]:
     out = []
     for n, line in enumerate(text.splitlines(), 1):
+        taken: list[tuple[int, int]] = []  # value spans already reported on this line
         for kind, pattern in SECRETS:
             for m in pattern.finditer(line):
-                out.append({"line": n, "kind": kind, "masked": mask(m.group(0))})
+                span = m.span(1) if m.re.groups else m.span()
+                if any(span[0] < b and a < span[1] for a, b in taken):
+                    continue
+                taken.append(span)
+                out.append({"line": n, "kind": kind, "masked": mask(_value(m))})
         if len(out) >= limit:
             break
     return out[:limit]
