@@ -9,7 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from . import core
-from .adapter import FakeAdapter, NotebookRun, Quota, Sample
+from .adapter import FakeAdapter, KernelInfo, NotebookRun, Quota, Sample
 from .config import Config
 from .store import Store
 from .timeutil import utcnow
@@ -52,3 +52,31 @@ def build_demo(root: Path | None = None, reserve: int = 1) -> core.Context:
     clock["t"] = start + timedelta(days=3, hours=2)
     fake.seed_submission(clock["t"], "latest pending try", status="pending", score=None)
     return ctx
+
+
+DEMO_LOG = (
+    '[{"stream_name":"stdout","time":4.1,"data":"loading data\\n"},'
+    '{"stream_name":"stdout","time":1260.5,"data":"fold 5 AUC 0.861\\n"},'
+    '{"stream_name":"stdout","time":1302.0,"data":"wrote submission.csv\\n"}]'
+)
+
+
+def demo_adapter() -> FakeAdapter:
+    """The invented Kaggle behind a `demo = true` project (ck init --demo). Rebuilt each run; nothing is sent."""
+    now = utcnow()
+    fake = FakeAdapter(now=utcnow, max_daily=5)
+    fake.sample_value = Sample(["id", "label"], 100)
+    fake.metric = "AUC"
+    fake.deadline = now + timedelta(days=20)
+    fake.quota_value = Quota(7.5, 30.0, 0.0, 20.0, now + timedelta(days=4))
+    for day in range(3, 0, -1):
+        t = now - timedelta(days=day)
+        fake.seed_submission(t, f"try {7 - 2 * day}", score=0.70 + (3 - day) * 0.04)
+        fake.seed_submission(t + timedelta(hours=1), f"try {8 - 2 * day}", score=0.71 + (3 - day) * 0.04)
+    fake.seed_submission(now - timedelta(minutes=20), "latest pending try", status="pending", score=None)
+    fake.lb = sorted([(t, 0.90 - i * 0.02) for i, t in enumerate(TEAMS)] + [("You", 0.79)], key=lambda r: -r[1])
+    fake.notebooks[("alice/demo-notebook", 1)] = NotebookRun("complete", "", ["submission.csv"])
+    fake.add_run("alice/demo-notebook", 1, "complete", log=DEMO_LOG, files={"submission.csv": b"id,label\n1,0.5\n"})
+    fake.add_run("alice/demo-notebook", 2, "running")
+    fake.mine = [KernelInfo("alice/demo-notebook", "Demo notebook", 2, now - timedelta(minutes=30), "gpu")]
+    return fake

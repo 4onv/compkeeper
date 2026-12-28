@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 
 from . import SCHEMA, core
+from . import kernels as kernels_mod
+from . import monitor as monitor_mod
 from .cli import make_context
 from .config import find_root
 from .errors import CkError, UsageError
@@ -50,6 +52,10 @@ CLI_COMMAND = {
     "watch": "watch",  # the tool is `ck watch --once`: one check, no waiting
     "recap": "recap",
     "picks": "picks",
+    "monitor": "watch",  # the tool is `ck watch --state`: the saved state and alerts after a cursor
+    "quota": "quota",
+    "kernels": "kernels",
+    "doctor": "doctor",
 }
 
 # Hints for MCP clients, per tool: (title, read_only, talks_to_kaggle).
@@ -68,8 +74,18 @@ HINTS = {
     "watch": ("Check for new results", False, True),
     "recap": ("Daily summary", False, True),
     "picks": ("Suggest final picks", True, True),
+    "monitor": ("What changed and what's allowed now", False, True),
+    "quota": ("GPU and TPU hours left", True, True),
+    "kernels": ("Notebook runs: status, logs, outputs", False, True),
+    "doctor": ("Check the setup", True, True),
 }
-NOT_IDEMPOTENT = {"lb_snap", "watch", "recap"}  # each call adds to the local history (and may report new things)
+NOT_IDEMPOTENT = {
+    "lb_snap",
+    "watch",
+    "recap",
+    "monitor",
+    "kernels",
+}  # each call adds to the local history (and may report new things)
 
 RETURNS = (
     'Returns JSON: {"schema": "ck/1", "ok": true, "command": ..., ...fields}. '
@@ -79,11 +95,12 @@ RETURNS = (
 
 # Shown to the model when a client connects, before it picks any tool.
 INSTRUCTIONS = """compkeeper (ck) runs one Kaggle competition safely: the one in ck.toml in the --dir folder.
-Start a session with recap (or status for just the slots). Every competition differs: read profile once.
-submit is two steps: call it without confirm to get the plan, and pass confirm=true only after the person agrees.
-After a submit, call watch every few minutes until pending is 0. Near the deadline, picks says what to select.
+Start a session with recap. Every competition differs: read profile once.
+submit is two steps: call it without confirm to get the plan; pass confirm=true only after the person agrees.
+After a submit or a notebook push, call monitor every few minutes with since=<last cursor>. While its state is
+fresh it makes no Kaggle call; allowed_now says if a submit or GPU run is OK now. Near the deadline, use picks.
 Do not edit ck.toml (reserve, allow_submit, [profile]): those are the person's controls.
-On a problem the tool result is an error whose JSON has error.code, error.message and error.fix: do the fix."""
+On a problem the result is an error with error.id, error.message and error.fix: do the fix (doctor helps)."""
 
 
 def _as_tool_result(fn):
@@ -373,7 +390,109 @@ def build_tools(root: Path, adapter=None) -> dict:
         predictions differ most (difference 0.041)"}], "how_to_select": "Open https://..."}"""
         return run("picks", lambda c: core.picks(c))
 
-    tools = (status, profile, subs, lb_snap, lb_history, check_submission, fill_plan, submit, log, watch, recap, picks)
+    def monitor(
+        since: Annotated[
+            int | None,
+            Field(description="Alert cursor from your last monitor call; only newer alerts come back. Omit at first."),
+        ] = None,
+        max_age: Annotated[
+            int | None,
+            Field(description="Seconds the saved state counts as fresh (default 900). Older: one check first.", ge=0),
+        ] = None,
+        refresh: Annotated[bool, Field(description="true: check Kaggle now, however fresh the state is.")] = False,
+        limit: Annotated[int, Field(description="At most this many alerts (default 20, max 100).", ge=1)] = 20,
+    ) -> dict:
+        """What changed since your last call, and what you may do now, for this competition and your notebooks.
+
+        Use it instead of polling status, subs or kernels: while the saved state is fresh (a `ck watch` or
+        `ck service` keeps it fresh) it makes no Kaggle call at all. Pass since=<cursor> from the previous answer
+        to get only new alerts. Alert types: submission.scored/failed/replaced/done, kernel.queued/running/
+        complete/error/cancelled/queued_long/secret, quota.low, quota.reset, deadline.
+        Fields: as_of, age_s, fresh, checked_now, phase, slots (used_today, daily_limit, usable_now, bound_by,
+        reset_utc), pending_submissions, kernels_active, quota, deadlines, allowed_now (submit: ok, usable,
+        why_not, id; push: cpu/gpu/tpu each ok, hours_usable, sessions_free, why_not; final_picks_open),
+        alerts (id, time_utc, type, text, ...), cursor, more (true: call again with since=cursor).
+        {RETURNS}
+        Example: monitor(since=41) -> {"allowed_now": {"submit": {"ok": true, ...}}, "alerts": [...], "cursor": 44}"""
+        return run("monitor", lambda c: monitor_mod.view(c, since, max_age, refresh, limit))
+
+    def quota() -> dict:
+        """GPU and TPU hours left this week for the Kaggle account, after what running sessions hold and the
+        person's reserve. Reads Kaggle once.
+
+        Use it before pushing a notebook that needs a GPU or TPU. Per accelerator: total_hours, used_hours,
+        held_hours (running or queued sessions), left_hours, reserve_hours, usable_hours, low, lasts_hours_at_this_pace,
+        runs_out_before_reset, by_notebook (this week's hours per notebook ck saw). Also refresh_utc and
+        seconds_to_refresh (the weekly reset). available is false when Kaggle gave no numbers.
+        {RETURNS}
+        Example: quota() -> {"gpu": {"usable_hours": 12.5, "low": false, ...}, "refresh_utc": "..."}"""
+        return run("quota", core.quota)
+
+    def kernels(
+        track: Annotated[
+            str,
+            Field(description="Start watching this notebook first: owner/notebook or owner/notebook/vN. Optional."),
+        ] = "",
+        check: Annotated[
+            bool, Field(description="true (default): ask Kaggle about runs still queued or running. false: saved only.")
+        ] = True,
+    ) -> dict:
+        """Your notebook runs: tracked versions, queued or running or ended, with logs and outputs fetched.
+
+        Use it after you push a notebook version (pass track="owner/notebook") and to see why a run failed.
+        When a run ends, ck saves its log (with secrets masked) and the outputs matching [kernels] fetch under
+        .ck/kernels/<owner>__<notebook>/v<N>/. ck never cancels, deletes or pushes a notebook.
+        Each kernel: ref, version, status (unknown, queued, running, complete, error, cancelled, missing),
+        accelerator, queued_for_s, running_for_s, runtime_s, failure, fetched_dir, errors, secrets, url.
+        Also: alerts (what changed in this check), discovered (your recent runs ck started watching), total.
+        {RETURNS}
+        Example: kernels(track="alice/my-notebook") -> {"kernels": [{"status": "queued", ...}], ...}"""
+
+        def go(c):
+            out = kernels_mod.track(c, track) if track else None
+            listing = kernels_mod.listing(c, check)
+            return {**listing, "tracked_now": out}
+
+        return run("kernels", go)
+
+    def doctor() -> dict:
+        """Check the setup: packages, ck.toml, Kaggle login, joined and rules accepted, user.toml, the timer
+        (ck service), the state folder and the clock. Reads Kaggle at most once. Changes nothing.
+
+        Use it when a tool keeps failing or before a person's first session. Fields: status (ok, warn, fail),
+        checks (each: check, status, detail, fix). Do the fix lines, or tell the person what they say.
+        {RETURNS}
+        Example: doctor() -> {"status": "warn", "checks": [{"check": "service", "status": "warn", ...}]}"""
+        from . import doctor as doctor_mod
+
+        try:
+            ctx = make_context(root, adapter)
+        except CkError:
+            ctx = None
+        try:
+            return {"schema": SCHEMA, "ok": True, "command": "doctor", **doctor_mod.run(ctx)}
+        finally:
+            if ctx is not None:
+                ctx.store.close()
+
+    tools = (
+        status,
+        profile,
+        subs,
+        lb_snap,
+        lb_history,
+        check_submission,
+        fill_plan,
+        submit,
+        log,
+        watch,
+        recap,
+        picks,
+        monitor,
+        quota,
+        kernels,
+        doctor,
+    )
     for fn in tools:
         fn.__doc__ = inspect.cleandoc(fn.__doc__).replace("{RETURNS}", RETURNS)
     return {f.__name__: f for f in tools}

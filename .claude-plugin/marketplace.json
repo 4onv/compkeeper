@@ -1,0 +1,21 @@
+{
+  "name": "compkeeper",
+  "owner": {
+    "name": "James Liebel"
+  },
+  "metadata": {
+    "description": "compkeeper: Kaggle competition tools for Claude Code"
+  },
+  "plugins": [
+    {
+      "name": "compkeeper",
+      "source": "./plugins/compkeeper",
+      "description": "Kaggle competitions in Claude Code: guarded submits under the daily limit, notebook run monitoring, GPU quota and leaderboard history. A skill plus the ck MCP server."
+    },
+    {
+      "name": "compkeeper-skill",
+      "source": "./plugins/compkeeper-skill",
+      "description": "Kaggle competition skill: tells Claude to submit through ck (compkeeper) so it stays under the daily limit, and to use it for notebook runs, quota and leaderboard history."
+    }
+  ]
+}

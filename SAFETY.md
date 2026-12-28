@@ -6,19 +6,29 @@ This page explains, in plain words, what `ck` can and cannot do to your Kaggle a
 
 - **Read:** your submissions and scores, your current final picks, the public leaderboard, your competition limits,
   your GPU/TPU quota, the competition's details, pages (rules, evaluation) and data file list, its sample submission,
-  and for code competitions the status and output file names of the notebook version you are about to submit.
+  for code competitions the status and output file names of the notebook version you are about to submit, and for
+  `ck kernels` your notebooks' list, status, logs and output files.
 - **Write (only one thing):** submit a file or a notebook version to the competition you named in `ck.toml`, and only
   when you (or your agent) pass `--yes` / `confirm=true`, and only if `allow_submit = true`. An agent can only send files
   that are inside your project folder and have the right file type, so keep private files out of that folder.
 - **Optional, off by default:** if you put a `webhook` address in the `[watch]` table of `ck.toml`, `ck watch` posts a
   one-line result there (for example "Scored: 'lgbm v3' public 0.81"). Nothing else is sent. The address is never
-  printed, logged or stored outside `ck.toml`. The MCP `watch` tool never posts.
+  printed, logged or stored outside the settings file. The MCP tools never post.
+- **Downloads your own notebook outputs:** when a tracked notebook run ends, `ck kernels` saves its log and the output
+  files matching `[kernels] fetch` (200 MB at most per run) from the https links Kaggle's own output listing gives.
+  Before anything is saved or printed, ck masks tokens and keys: Kaggle tokens (`KGAT_...`) and `kaggle.json` keys, Hugging Face, OpenAI, Anthropic, GitHub, AWS, Google, Slack and webhook URLs, and any `NAME_KEY`, `NAME_TOKEN`, `NAME_SECRET` or `NAME_PASSWORD` set to a value of 16 or more characters (like `KAGGLE_KEY=...` from `!env`), in the log and in text outputs (`.log`, `.txt`, `.json`
+  and similar, up to 5 MB). Other files are saved as they are. An output name with a drive, a colon, a share, `..`,
+  an absolute path or a reserved device name is skipped, and the final path must be inside `.ck/kernels`.
+- **Your scheduler, if you ask:** `ck service install --yes` adds one task for your user (Task Scheduler, launchd or
+  systemd `--user`) that runs `ck watch --once`. Without `--yes` it only prints the plan. It never needs admin
+  rights and never replaces a file or task it didn't make.
 
 ## What ck cannot do
 
-It cannot delete anything, change your profile, join competitions, publish notebooks, or touch other competitions. It has
-no code for those. It never reads, stores or sends your API token: login belongs to the official `kaggle` package. It has
-no telemetry and makes no network calls except through that package and the optional webhook above.
+It cannot delete anything, cancel or push a notebook run, change your profile, join competitions, publish notebooks,
+or touch other competitions. It has no code for those. It never reads, stores or sends your API token: login belongs
+to the official `kaggle` package. It has no telemetry and makes no network calls except through that package, the
+optional webhook and the notebook output downloads above.
 
 ## The guards, and the test that proves each one
 
@@ -42,8 +52,12 @@ no telemetry and makes no network calls except through that package and the opti
 | Everything logged | Who (`--by` or the agent name), what, when, and the result, including unclear outcomes. See it with `ck log`. | `test_log_shows_who_what_result`, `test_log_shows_unclear_outcomes_clearly_labelled` |
 | Notebook re-runs | The same notebook version is the same submission unless you ask (`--again` / `again=true` / a `daily` line). All other guards still apply. | `test_notebook_rerun_needs_again`, `test_mcp_submit_again_reruns_a_notebook_but_other_guards_still_apply` |
 | Clean MCP stream | Anything the `kaggle` package prints goes to stderr, so it can't corrupt the MCP messages or `--json` output on stdout. kaggle also gets a stand-in stdin, so its `exit()` without a login can't close the MCP stream. A real stdio session is tested end to end. | `test_adapter_calls_never_write_to_stdout`, `test_no_login_gives_one_clear_message_and_nothing_on_stdout`, `test_kaggle_exit_without_login_does_not_close_stdin`, `test_quick_start_and_mcp_stdio_session_work_for_a_new_user` |
-| No secrets, one network door | Only `adapter.py` imports `kaggle` or touches the network. While every command runs, any attempt to open a Kaggle credentials file fails the test. | `test_only_the_adapter_imports_kaggle`, `test_ck_never_reads_credentials_while_running_every_command`, `test_ck_reads_only_its_own_environment_variable`, `test_no_network_libraries_outside_the_adapter` |
-| Webhook stays private | The only other network call is the opt-in webhook: https only, never raises, and the address never appears in output or in `.ck/`. Desktop messages are passed as an argument or on stdin, never pasted into a script. | `test_the_only_other_network_call_is_the_opt_in_webhook`, `test_cli_watch_once_prints_and_posts_to_the_webhook_without_logging_it`, `test_webhook_refuses_plain_http_and_never_raises`, `test_desktop_message_is_never_pasted_into_a_script` |
+| No secrets, one network door | Only `adapter.py` imports `kaggle` or touches the network. While every command runs, any attempt to open a Kaggle credentials file fails the test. | `test_only_the_adapter_imports_kaggle`, `test_ck_never_reads_credentials_while_running_every_command`, `test_ck_reads_only_its_own_environment_variables`, `test_no_network_libraries_outside_the_adapter` |
+| Kernels are read-only | `ck kernels` only reads status, logs and outputs; there is no cancel, delete or push code. Output downloads stay inside the run's folder and under the size cap. | `test_kernels_never_cancel_delete_or_push`, `test_a_run_goes_queued_running_complete_and_is_fetched_once` |
+| Secrets masked | In a notebook's log and its text outputs ck masks tokens and keys: Kaggle tokens (`KGAT_...`) and `kaggle.json` keys, Hugging Face, OpenAI, Anthropic, GitHub, AWS, Google, Slack and webhook URLs, and any `NAME_KEY`, `NAME_TOKEN`, `NAME_SECRET` or `NAME_PASSWORD` set to a value of 16 or more characters (like `KAGGLE_KEY=...` from `!env`), in what it saves, alerts and prints. | `test_failed_run_alert_has_the_reason_and_the_last_lines_with_secrets_masked`, `test_scan_reads_plain_text_and_json_lines_and_masks_many_kinds`, `test_env_style_keys_are_masked_and_raise_a_secret_alert`, `test_text_outputs_are_masked_too` |
+| Output paths stay put | An output name that would land outside the run's folder on Windows or POSIX (drive, colon, share, `..`, absolute, reserved name) is skipped. | `test_output_names_that_would_leave_the_run_folder_are_skipped` |
+| Scheduler, user scope | `ck service` writes only user-scope files, shows a plan (with each file's contents and hash) without `--yes`, and refuses to replace a file it didn't write. The competition name must be a Kaggle name and paths are escaped for each scheduler, so ck.toml can't add lines to a unit file. Tests never touch the real scheduler. | `test_plan_without_yes_changes_nothing`, `test_windows_task_is_user_scope_windowless_and_marked`, `test_never_replaces_a_file_it_did_not_write`, `test_a_hostile_competition_name_never_reaches_a_unit_file`, `test_folder_paths_are_escaped_for_each_scheduler` |
+| Webhook stays private | The only other network call is the opt-in webhook: https only, never raises, and the address never appears in output or in `.ck/`. Desktop messages are passed as an argument or on stdin, never pasted into a script. | `test_the_only_other_network_calls_are_the_webhook_and_notebook_outputs`, `test_cli_watch_once_prints_and_posts_to_the_webhook_without_logging_it`, `test_webhook_refuses_plain_http_and_never_raises`, `test_desktop_message_is_never_pasted_into_a_script` |
 
 Writes are never retried automatically, because a retry could double-submit. Reads are retried a few times with
 waiting, and calls are spaced out so ck stays within Kaggle's rate limits.
@@ -53,8 +67,9 @@ Re-running the same notebook version is a new submission (scores vary by host): 
 ## Where your data is stored, and how to delete it
 
 In the `.ck/` folder next to `ck.toml`: `state.db` (leaderboard snapshots, quota snapshots, an event log, submit keys,
-and the competition facts `ck profile` is built from), a cached copy of the sample submission's shape, and
-`submit.lock`. Nothing is sent anywhere. Run `ck export` to copy it out, and delete
+the competition facts `ck profile` is built from, notebook runs and the monitor's saved state), a cached copy of the
+sample submission's shape, `submit.lock` and `watch.lock`, fetched notebook logs and outputs in `kernels/`, and
+`service.log` if you use `ck service`. Your user.toml is in your config folder (`ck config` shows where). Nothing is sent anywhere. Run `ck export` to copy it out, and delete
 the `.ck` folder to erase it. Add `.ck/` to `.gitignore` if your project is a git repo.
 
 ## Read-only mode
@@ -68,5 +83,5 @@ yourself with `reserve = 2`.
   laptop. Each release has build provenance attestations: on PyPI, open the file list and look for the provenance
   badge, or run `gh attestation verify <file> --repo James-Liebel/compkeeper`.
 - Compare the version with the tag and [CHANGELOG.md](CHANGELOG.md).
-- The code is small (about 4,500 lines): read `adapter.py` (the only network door) and `core.py` (the guards).
+- The code is small (about 7,500 lines): read `adapter.py` (the only network door) and `core.py` (the guards).
 - Found a problem? See [SECURITY.md](SECURITY.md).

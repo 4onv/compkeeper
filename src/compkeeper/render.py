@@ -337,3 +337,234 @@ def picks(d: dict, tz: str) -> str:
     else:
         lines.append(d["how_to_select"])
     return "\n".join(lines)
+
+
+def config(d: dict, tz: str) -> str:
+    """`ck config`: every setting with its value and source."""
+    user = d["user_toml"] + ("" if d["user_toml_exists"] else "  (not created yet: ck doctor --save)")
+    lines = [f"ck.toml:   {d['ck_toml']}", f"user.toml: {user}", f"state:     {d['state_dir']}", ""]
+    width = max(len(r["key"]) for r in d["settings"]) + 2
+    for r in d["settings"]:
+        value = r["value"]
+        if value is None:
+            value = "unknown" if r["key"] in d["unknown"] else "none"
+        if isinstance(value, list):
+            value = ", ".join(value)
+        lines.append(f"{r['key']:<{width}}{str(value):<34} ({r['source']})")
+    if d["unknown"]:
+        lines.append("")
+        lines.append("ck can't read these from Kaggle, so they show as unknown: " + ", ".join(d["unknown"]) + ".")
+        lines.append("Set them once in user.toml (ck doctor says how).")
+    lines.append(
+        "Sources: flag > ck.toml > user.toml > default. Quota reserves and daily_submissions take the strictest."
+    )
+    return "\n".join(lines)
+
+
+def _h(x) -> str:
+    return f"{x:.1f}".rstrip("0").rstrip(".") + "h"
+
+
+def quota(d: dict, tz: str) -> str:
+    """`ck quota`."""
+    if not d["available"]:
+        return d["note"]
+    lines = []
+    for acc in ("gpu", "tpu"):
+        a = d[acc]
+        if not a["total_hours"]:
+            lines.append(f"{acc.upper()}: none this week")
+            continue
+        held = f", {_h(a['held_hours'])} held by running or queued sessions" if a["held_hours"] else ""
+        lines.append(
+            f"{acc.upper()}: {_h(a['used_hours'])} used{held}, {_h(a['left_hours'])} left of {_h(a['total_hours'])}"
+        )
+        if a["reserve_hours"]:
+            lines.append(f"     your reserve is {_h(a['reserve_hours'])}, so {_h(a['usable_hours'])} usable")
+        if a["low"]:
+            lines.append(f"     LOW: under {_h(d['alert_margin_hours'])} usable")
+        if a["runs_out_before_reset"]:
+            lines.append(
+                f"     at this week's pace it runs out in about {_h(a['lasts_hours_at_this_pace'])}, before the reset"
+            )
+        if a["by_notebook"]:
+            lines.append("     this week: " + ", ".join(f"{r['ref']} {_h(r['hours'])}" for r in a["by_notebook"][:5]))
+    if d["refresh_utc"]:
+        when = parse_iso(d["refresh_utc"])
+        lines.append(
+            f"Resets {show(when, 'UTC')}"
+            + (f" ({show(when, tz)})" if tz.upper() != "UTC" else "")
+            + f", in {countdown(d['seconds_to_refresh'])}"
+        )
+    return "\n".join(lines)
+
+
+def _kernel_time(k: dict) -> str:
+    if k["queued_for_s"] is not None:
+        return f"queued about {human_delta(k['queued_for_s'])}"
+    if k["running_for_s"] is not None:
+        return f"running about {human_delta(k['running_for_s'])}"
+    if k["runtime_s"]:
+        return f"ran {human_delta(k['runtime_s'])}"
+    return "-"
+
+
+def _kernel_line(k: dict) -> str:
+    extra = []
+    if k["errors"]:
+        extra.append(f"{k['errors']} error line(s)")
+    if k["secrets"]:
+        extra.append(f"{k['secrets']} secret(s) masked")
+    tail = f"  [{', '.join(extra)}]" if extra else ""
+    name = f"{k['ref']} v{k['version']}"
+    return (
+        f"{name:<44}{k['status']:<10}{(k['accelerator'] or '-'):<5}{_kernel_time(k):<24}{k['fetched_dir'] or '-'}{tail}"
+    )
+
+
+def kernels(d: dict, tz: str) -> str:
+    """`ck kernels`."""
+    lines = [show_alert(a, tz) for a in d["alerts"]]
+    if d["discovered"]:
+        lines.append("Found recent runs of yours: " + ", ".join(d["discovered"]))
+    if not d["kernels"]:
+        lines.append("No notebooks tracked yet. Track one with: ck kernels track owner/notebook")
+        return "\n".join(lines)
+    lines.append(f"{'notebook':<44}{'status':<10}{'acc':<5}{'time':<24}fetched")
+    lines += [_kernel_line(k) for k in d["kernels"]]
+    if d["total"] > len(d["kernels"]):
+        lines.append(f"({len(d['kernels'])} of {d['total']} shown)")
+    lines.append(d["note"])
+    return "\n".join(lines)
+
+
+def kernels_track(d: dict, tz: str) -> str:
+    return d["note"] or f"Tracking {d['ref']} v{d['version']}. ck kernels shows it; ck watch tells you when it ends."
+
+
+def kernels_untrack(d: dict, tz: str) -> str:
+    return (
+        f"Stopped tracking {d['ref']} ({d['untracked']} version(s)). Its history stays: ck kernels history {d['ref']}"
+    )
+
+
+def kernels_fetch(d: dict, tz: str) -> str:
+    k = d["kernel"]
+    lines = [show_alert(a, tz) for a in d["alerts"]]
+    lines.append(f"Fetched {k['ref']} v{k['version']} ({k['status']}) into {k['fetched_dir']}")
+    if k["errors"]:
+        lines.append(f"{k['errors']} error line(s) in the log; see log.txt there.")
+    return "\n".join(lines)
+
+
+def kernels_history(d: dict, tz: str) -> str:
+    if not d["versions"]:
+        return f"ck hasn't seen any version of {d['ref']} yet. Track it with: ck kernels track {d['ref']}"
+    lines = [f"{d['ref']}: {len(d['versions'])} version(s) ck has seen (Kaggle keeps no list)"]
+    for k in d["versions"]:
+        ended = show(parse_iso(k["ended_utc"]), tz) if k["ended_utc"] else "-"
+        lines.append(f"  v{k['version']:<5}{k['status']:<10}{_kernel_time(k):<24}ended {ended}")
+    return "\n".join(lines)
+
+
+def show_alert(a: dict, tz: str) -> str:
+    return f"{show(parse_iso(a['time_utc']), tz)}  {a['text']}"
+
+
+def monitor_check(d: dict, tz: str) -> str:
+    """One `ck watch` check: each new alert, then what's still going (only when something is)."""
+    if "error" in d:
+        e = d["error"]
+        return f"{e['message']} Next check in {human_delta(d['next_check_s'])}."
+    lines = [show_alert(a, tz) for a in d["alerts"]]
+    going = []
+    if d["pending"]:
+        going.append(f"{d['pending']} submission(s) scoring")
+    if d["active_kernels"]:
+        going.append(f"{d['active_kernels']} notebook run(s) queued or running")
+    if going and d.get("next_check_s"):
+        lines.append(f"{', '.join(going)}; next check in {human_delta(d['next_check_s'])}")
+    held = (d.get("notified") or {}).get("held")
+    if held and (d.get("notified") or {}).get("quiet"):
+        lines.append(f"(quiet hours: {held} notification(s) held for later)")
+    return "\n".join(lines)
+
+
+def watch_state(d: dict, tz: str) -> str:
+    """`ck watch --state`: the saved state, what's allowed now, and alerts after the cursor."""
+    age = "checked just now" if d["checked_now"] else f"saved {human_delta(d['age_s'])} ago"
+    s, al = d["slots"], d["allowed_now"]
+    lines = [f"{d['competition']}: state as of {show(parse_iso(d['as_of']), tz)} ({age})"]
+    sub = "yes" if al["submit"]["ok"] else f"no ({al['submit']['why_not']})"
+    lines.append(f"Submit now: {sub}  slots {s['used_today']}/{s['daily_limit']} used, {s['usable_now']} usable")
+    for acc in ("gpu", "tpu"):
+        p = al["push"][acc]
+        hours = "?" if p["hours_usable"] is None else f"{p['hours_usable']:g}h"
+        ok = "yes" if p["ok"] else f"no ({p['why_not']})"
+        lines.append(
+            f"{acc.upper()} run now: {ok}  {hours} usable, {p['sessions_free']}/{p['session_cap']} sessions free"
+        )
+    if d["pending_submissions"]:
+        lines.append(f"Scoring: {d['pending_submissions']}")
+    for k in d["kernels_active"]:
+        lines.append(f"Notebook: {k['ref']} v{k['version']} {k['status']}")
+    lines += [show_alert(a, tz) for a in d["alerts"]]
+    lines.append(
+        f"cursor {d['cursor']}" + (" (more: ck watch --state --since " + str(d["cursor"]) + ")" if d["more"] else "")
+    )
+    return "\n".join(lines)
+
+
+def service(d: dict, tz: str) -> str:
+    """`ck service install|uninstall|status`."""
+    every = f"every {d['interval_s'] // 60} min"
+    if d.get("cron"):
+        return "\n".join(
+            [
+                "No systemd user session here, so add this line to your crontab yourself (crontab -e):",
+                "  " + d["cron"],
+            ]
+        )
+    if d["action"] == "status":
+        lines = [f"{d['name']}: {'installed' if d['installed'] else 'not installed'} ({d['where']})"]
+        if d["last_check_utc"]:
+            lines.append(f"Last check: {show(parse_iso(d['last_check_utc']), tz)}")
+        if d["log_tail"]:
+            lines.append(f"Log ({d['log']}):")
+            lines += ["  " + ln for ln in d["log_tail"]]
+        if not d["installed"]:
+            lines.append("Install with: ck service install --yes")
+        return "\n".join(lines)
+    verb = d["action"]
+    if not d["done"]:
+        lines = [f"Plan ({d['platform']}, your user only, nothing system-wide):"]
+        if verb == "install":
+            lines.append(f"  run: {' '.join(d['command'])}")
+            lines.append(f"  {every}")
+        for f in d["files"]:
+            lines.append(f"  {'write' if verb == 'install' else 'remove'} {f['path']}  (sha256 {f['sha256'][:12]})")
+            if verb == "install":
+                lines += ["    | " + ln for ln in f["content"].rstrip("\n").splitlines()]
+        for c in d[verb]:
+            lines.append("  then: " + " ".join(c))
+        lines.append(f"Nothing changed yet. To do it: ck service {verb} --yes")
+        return "\n".join(lines)
+    if verb == "install":
+        return (
+            f"Installed {d['name']}: ck watch --once {every}. Alerts follow your [watch] settings.\n"
+            "See it: ck service status. Remove it: ck service uninstall --yes"
+        )
+    return f"Removed {d['name']}." + (f" Deleted {', '.join(d['removed'])}." if d.get("removed") else "")
+
+
+def doctor(d: dict, tz: str) -> str:
+    """`ck doctor`: one line per check, the fix under anything that isn't ok."""
+    mark = {"ok": "ok  ", "warn": "warn", "fail": "FAIL"}
+    lines = []
+    for c in d["checks"]:
+        lines.append(f"{mark[c['status']]}  {c['check']}: {c['detail']}")
+        if c["status"] != "ok" and c["fix"]:
+            lines.append(f"      fix: {c['fix']}")
+    summary = {"ok": "All good.", "warn": "Works, with the warnings above.", "fail": "Fix the FAIL lines first."}
+    lines.append(summary[d["status"]])
+    return "\n".join(lines)

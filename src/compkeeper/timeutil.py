@@ -41,6 +41,9 @@ def show(dt: datetime, tz_name: str = "UTC") -> str:
     """Format for people. Falls back to UTC if the zone name is unknown."""
     d = as_utc(dt)
     label = "UTC"
+    if tz_name and tz_name.lower() == "local":  # the computer's own zone
+        local = d.astimezone()
+        return local.strftime("%Y-%m-%d %H:%M ") + (local.tzname() or "local")
     if tz_name and tz_name.upper() != "UTC":
         try:
             from zoneinfo import ZoneInfo
@@ -50,6 +53,21 @@ def show(dt: datetime, tz_name: str = "UTC") -> str:
         except Exception:
             label = "UTC"
     return d.strftime("%Y-%m-%d %H:%M ") + label
+
+
+def in_zone(dt: datetime, tz_name: str = "UTC") -> datetime:
+    """The same moment in a display zone ("local" = the computer's own). Unknown names fall back to UTC."""
+    d = as_utc(dt)
+    if tz_name and tz_name.lower() == "local":
+        return d.astimezone()
+    if tz_name and tz_name.upper() != "UTC":
+        try:
+            from zoneinfo import ZoneInfo
+
+            return d.astimezone(ZoneInfo(tz_name))
+        except Exception:
+            return d
+    return d
 
 
 def human_delta(seconds: float) -> str:

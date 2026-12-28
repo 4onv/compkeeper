@@ -2,7 +2,50 @@
 
 All notable changes. Versions follow SemVer. Store changes always ship a migration.
 
-## 0.2.1 (unreleased)
+## 0.3.0 (2026-12-28)
+
+ck now watches everything around your submissions too: notebook runs, GPU/TPU quota and deadlines, on a timer if you
+want, with one saved state that agents read without calling Kaggle.
+
+- `ck kernels`: track notebook versions (`ck kernels track owner/notebook`), and with `[kernels] discover = true` in
+  one folder, your runs from the last day. See queued, running and ended, how long each waited or ran, and
+  `ck kernels history` for every version ck has seen. When a run ends ck fetches its log and the outputs you choose
+  (`[kernels] fetch`, up to `fetch_max_mb`) into `.ck/kernels/<owner>__<notebook>/v<N>/`, keeps the newest
+  `keep_versions`, scans the log for errors, and masks tokens and keys (the list is in SAFETY.md) in the log and in
+  text outputs. It never cancels, deletes or pushes a notebook.
+- `ck quota`: GPU and TPU hours used, held by running sessions, left, your reserve and what's usable, the weekly
+  reset in UTC and your zone, this week's hours per notebook and whether you run out before the reset.
+- `ck watch` is now the monitor: submissions, notebook runs, quota (every 30 minutes) and deadlines (48, 24 and 3
+  hours before, with a final picks reminder) in one check. Each alert is logged once. `--forever`, `--only`, and one
+  watcher per folder. `[watch] notify` picks which alerts reach the desktop or webhook, and `quiet_hours` holds them
+  for one message later (in your computer's own time). Alerts reach the notifier even when `ck kernels` or an agent's
+  `monitor` call saw them first. `ck watch --state` prints the saved state, alerts after a cursor and `allowed_now`.
+- `ck service install|uninstall|status`: `ck watch --once` on a timer with Windows Task Scheduler (no window),
+  macOS launchd or a Linux systemd user timer (or the crontab line to add). User scope only, plan unless `--yes`,
+  never touches a file or task it didn't make. Closes #6.
+- MCP: `monitor` (saved state, alerts since a cursor, `allowed_now` for submits and GPU/TPU runs; no Kaggle call while
+  fresh), `quota`, `kernels` and `doctor` tools. `ck mcp` without `--dir` uses `CLAUDE_PROJECT_DIR`, so Claude Code
+  starts it in the right folder.
+- `ck doctor`: install, PATH, user.toml, the clock and when Kaggle's day starts in your zone, ck.toml, login, joined
+  and rules accepted, account settings ck can't read, the state folder and the timer, each with its fix.
+  `ck doctor --save` writes user.toml once.
+- user.toml: settings about you, shared by every competition folder (notifications, quiet hours, quota reserves, what
+  to fetch, account limits Kaggle doesn't report). ck.toml can override it, a flag overrides both, and for quota
+  reserves and your own daily cap (`daily_submissions`) the strictest value wins. `ck config` shows every value and
+  where it came from. Also `--tz`, `CK_JSON=1`, `CK_STATE_DIR` and `CK_OFFLINE=1`.
+- Errors have a stable `id` next to `code` (`limit.daily`, `auth.not_joined`, `api.rate_limited`,
+  `notebook.not_finished`, ...), plus `retry_after_s` or `settle_with` where they help. The list is in
+  docs/errors/README.md.
+- `ck init --demo` makes a practice folder on invented data that every command and the MCP server answer without
+  joining or logging in. `ck init --agents` (or yes at the prompt) adds a short AGENTS.md note so agents in the folder
+  submit through ck; an existing AGENTS.md is only added to with `--yes`.
+- Claude Code plugins in the repo's own marketplace: `compkeeper` (skill + MCP server) and `compkeeper-skill` (skill
+  only). The skill now triggers on Kaggle work, not only on "compkeeper".
+- Docs: one page per Kaggle error or question in docs/errors, docs/agents.md, and `ck service` in
+  docs/scheduling.md.
+- Store migration 4: kernels, monitor state and held quota hours. A 0.2 database upgrades on first run.
+
+## 0.2.1 (2026-12-28)
 
 Fixes from a first-time user walkthrough.
 

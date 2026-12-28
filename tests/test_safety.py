@@ -54,29 +54,49 @@ def test_ck_never_reads_credentials_while_running_every_command(env, monkeypatch
     capsys.readouterr()
 
 
-def test_ck_reads_only_its_own_environment_variable():
+def test_ck_reads_only_its_own_environment_variables():
+    """ck reads its own CK_* settings and the standard config-folder variables, nothing else (no secrets)."""
+    import re
+
+    allowed = {
+        "CK_BY",
+        "CK_USER_CONFIG",
+        "CK_STATE_DIR",
+        "CK_OFFLINE",
+        "CK_JSON",
+        "APPDATA",
+        "XDG_CONFIG_HOME",
+        "CLAUDE_PROJECT_DIR",
+    }
     for path in SRC.glob("*.py"):
         text = path.read_text(encoding="utf-8")
-        for call in ("os.environ", "getenv"):
-            if call in text:
-                assert path.name == "cli.py" and text.count("CK_BY") == 2, f"{path.name} reads the environment"
+        names = re.findall(r"(?:environ\.get|getenv|environ\[)\(?\s*[\"']([A-Z_]+)[\"']", text)
+        assert set(names) <= allowed, f"{path.name} reads {set(names) - allowed}"
+        assert text.count("os.environ") == len(re.findall(r"os\.environ(?:\.get\(|\[)", text)), path.name
 
 
 def test_no_network_libraries_outside_the_adapter():
     for path in SRC.glob("*.py"):
         text = path.read_text(encoding="utf-8")
-        if path.name == "adapter.py":  # one exception, checked below: the opt-in webhook for `ck watch`
-            text = text.replace("    import urllib.request\n", "", 1)
+        if path.name == "adapter.py":  # two exceptions, checked below: the opt-in webhook and notebook outputs
+            text = text.replace("    import urllib.request\n", "", 2)
         for lib in ("import requests", "import urllib", "import http", "import socket", "import httpx"):
             assert lib not in text, f"{path.name} uses {lib}"
 
 
-def test_the_only_other_network_call_is_the_opt_in_webhook():
-    """Besides the kaggle package, ck reaches the network only in post_webhook, only for an https URL from ck.toml."""
+def test_the_only_other_network_calls_are_the_webhook_and_notebook_outputs():
+    """Besides the kaggle package, ck reaches the network in two places only: post_webhook (an https URL you put in
+    a settings file) and _download (an https link from Kaggle's own output listing for your notebook)."""
     import inspect
 
+    import pytest
+
     from compkeeper import adapter
+    from compkeeper.errors import ApiError
 
     text = (SRC / "adapter.py").read_text(encoding="utf-8")
-    assert text.count("urllib.request.urlopen") == 1 and "urlopen" in inspect.getsource(adapter.post_webhook)
+    assert text.count("urllib.request.urlopen") == 2
+    assert "urlopen" in inspect.getsource(adapter.post_webhook) and "urlopen" in inspect.getsource(adapter._download)
     assert adapter.post_webhook("http://example.invalid/hook", "x") is False  # https only, refused before any call
+    with pytest.raises(ApiError):
+        adapter._download("http://example.invalid/file.csv", SRC / "never.csv", 10)

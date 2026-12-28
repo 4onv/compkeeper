@@ -33,6 +33,28 @@ else:
 
 
 @contextmanager
+def try_lock(path: Path):
+    """Hold `path` if no one else does. Yields True if we got it, False if another process holds it (no waiting)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a+b")  # noqa: SIM115 (closed in finally)
+    try:
+        try:
+            _try_lock(f)
+        except OSError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            try:
+                _unlock(f)
+            except OSError:
+                pass
+    finally:
+        f.close()
+
+
+@contextmanager
 def file_lock(path: Path, timeout: float = 60.0):
     """Hold an exclusive lock on `path` for the duration of the `with` block."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -48,6 +70,7 @@ def file_lock(path: Path, timeout: float = 60.0):
                     raise UsageError(
                         "Another ck command is submitting right now.",
                         "Wait a minute and run the command again (lock file: " + str(path) + ").",
+                        id="submit.busy",
                     ) from None
                 time.sleep(0.2)
         try:

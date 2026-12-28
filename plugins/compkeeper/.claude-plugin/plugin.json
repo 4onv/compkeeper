@@ -1,0 +1,32 @@
+{
+  "name": "compkeeper",
+  "description": "Kaggle competitions in Claude Code: guarded submits under the daily limit, notebook run monitoring, GPU quota and leaderboard history. A skill plus the ck MCP server.",
+  "version": "0.3.0",
+  "author": {
+    "name": "James Liebel"
+  },
+  "homepage": "https://github.com/James-Liebel/compkeeper",
+  "repository": "https://github.com/James-Liebel/compkeeper",
+  "license": "Apache-2.0",
+  "keywords": [
+    "kaggle",
+    "kaggle-competition",
+    "submissions",
+    "mcp",
+    "leaderboard",
+    "notebooks",
+    "gpu-quota"
+  ],
+  "mcpServers": {
+    "compkeeper": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "compkeeper==0.3.0",
+        "ck",
+        "mcp"
+      ]
+    }
+  },
+  "icon": "./icon.png"
+}

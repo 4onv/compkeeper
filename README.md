@@ -19,13 +19,15 @@ three main things.
    one ck can submit at a time, it logs every submit, and it only shows a plan until you say `--yes`.
 2. The leaderboard history Kaggle doesn't keep (`ck lb snap`, `ck lb history`). Your rank and score over time, and
    the gap to #1 and #10.
-3. The daily routine: `ck watch` waits for your scores and tells you (terminal, desktop or a Discord/Slack webhook),
-   `ck recap` puts the day on one screen, and `ck picks` suggests your final picks near the deadline.
+3. Watching everything else while you work: `ck watch` follows your scores, your notebook runs (and fetches their
+   logs and outputs when they end), your GPU/TPU quota and the deadlines, and tells you in the terminal, on the
+   desktop or in a Discord/Slack webhook. `ck service` runs it on a timer. `ck recap` puts the day on one screen and
+   `ck picks` suggests your final picks near the deadline.
 
 It works with any Kaggle competition: file uploads, code competitions, simulations ranked by rating, and
 competitions without a leaderboard. ck reads each competition's rules once (`ck profile`), so it knows if lower
 scores are better, which sample file to compare with, and how many final picks you get. It also covers the basics:
-`ck status`, `ck subs`, `ck log`, `ck export` and `ck demo`. Every command has `--json`. `ck mcp` runs an MCP server
+`ck status`, `ck subs`, `ck log`, `ck export`, `ck doctor` and `ck demo`. Every command has `--json`. `ck mcp` runs an MCP server
 for Claude Code, Claude Desktop, Codex, Cursor, VS Code and other agents.
 
 ## Quick start
@@ -46,6 +48,9 @@ ck submit preds.csv -m "first try"          # shows a plan only
 ck submit preds.csv -m "first try" --yes    # really sends it
 ck watch                                    # waits for the score, then prints it
 ```
+
+Not joined anything yet? `ck init --demo` makes a practice folder on invented data where every command works.
+`ck doctor` checks the setup and says how to fix anything missing.
 
 If `ck` doesn't run (on some Windows PCs Application Control blocks the `ck.exe` file pip makes), use
 `python -m compkeeper` instead. It's the same program: `python -m compkeeper demo`, `python -m compkeeper init titanic`.
@@ -97,13 +102,15 @@ Read [SAFETY.md](SAFETY.md) for the plain-language version. In short:
 
 - It only talks to Kaggle's official API, through the official `kaggle` package.
 - It never reads, stores or sends your API token. The `kaggle` package handles login.
-- No telemetry and no other network calls, except a webhook you set up yourself for `ck watch`. (Tests check that
-  only one file can reach the network, and that running every command never opens a Kaggle credentials file.)
+- No telemetry. Besides the `kaggle` package, ck makes two kinds of network call: a webhook you set up yourself,
+  and downloading your own notebook outputs from the links Kaggle gives (`ck kernels`). (Tests check that only one
+  file can reach the network, and that running every command never opens a Kaggle credentials file.)
 - Guards are always on: the daily limit is re-checked live right before every submit, nothing is submitted twice, the
   file is checked against the competition's sample submission and must be inside your project folder, only one ck can
   submit at a time, and every submit is logged in `.ck/state.db`.
-- You stay in control: `reserve = N` keeps N slots free for you; `allow_submit = false` makes ck read-only.
-- It is small and readable: about 4,500 lines of Python, standard library plus the `kaggle` and `mcp` packages (`pip install compkeeper` includes the MCP server).
+- You stay in control: `reserve = N` keeps N slots free for you; `allow_submit = false` makes ck read-only. ck
+  never cancels, deletes or pushes a notebook, and `ck service` only shows its plan until you add `--yes`.
+- It is small and readable: about 7,500 lines of Python, standard library plus the `kaggle` and `mcp` packages (`pip install compkeeper` includes the MCP server).
 - Releases are built by GitHub Actions and published with PyPI Trusted Publishing and build provenance.
 
 ## Use with Claude Code, Claude Desktop, Codex, Cursor or VS Code
@@ -120,12 +127,21 @@ The MCP server is `ck mcp --dir <folder>`. If you'd rather not install anything 
 <folder>` does the same thing (needs [uv](https://docs.astral.sh/uv/)). Replace `/path/to/my-comp` below with your
 folder. On Windows, forward slashes work in JSON (`C:/Users/you/my-comp`).
 
-Claude Code:
+Claude Code, as a plugin (the skill plus the MCP server; the server uses the folder Claude Code was opened in):
+
+```
+/plugin marketplace add James-Liebel/compkeeper
+/plugin install compkeeper@compkeeper
+```
+
+Claude Code, just the server:
 
 ```bash
 claude mcp add compkeeper -- uvx compkeeper mcp --dir /path/to/my-comp
 # or, with pip install: claude mcp add compkeeper -- ck mcp --dir /path/to/my-comp
 ```
+
+More for agents (the AGENTS.md note, the monitor tool, what to do on each error): [docs/agents.md](docs/agents.md).
 
 Claude Desktop (`claude_desktop_config.json`; on macOS it's in `~/Library/Application Support/Claude/`, on Windows in
 `%APPDATA%\Claude\`):
@@ -253,18 +269,25 @@ usually haven't joined the competition or accepted its rules yet: do that on the
 | `ck lb snap` / `ck lb history [--top N]` | save / show leaderboard history | no |
 | [`ck status`](docs/reading-ck-status.md) | slots used and left, reset countdown, pending scores, GPU/TPU quota | no |
 | `ck profile [--refresh]` | the competition's rules as ck sees them, where each came from, how to correct one | no |
-| `ck watch [--once]` | waits for pending submissions to score and reports each result | no |
+| `ck watch [--once\|--forever\|--state]` | follows scores, notebook runs, quota and deadlines; `--state` prints the saved state | no |
+| `ck kernels [track\|untrack\|fetch\|history]` | your notebook runs; logs and outputs fetched when they end | no |
+| `ck quota` | GPU and TPU hours left this week, after running sessions and your reserve | no |
+| `ck service install\|uninstall\|status [--yes]` | runs `ck watch --once` on a timer (user scope) | no |
+| `ck doctor [--save]` | checks the install, login, joined rules, settings and timer | no |
+| `ck config` | every setting, its value and where it came from | no |
 | `ck recap [--no-snap]` | slots, new results, best so far, rank change and deadlines on one screen | no |
 | `ck picks` | suggests your final picks and says what to click on Kaggle | no |
 | `ck subs [--sync]` | your submissions and scores; `--sync` records new scores | no |
 | `ck check FILE` | checks a file against the sample submission | no |
 | `ck log` | who submitted what and when (audit trail) | no |
 | `ck export [--format csv\|json]` | copy your saved history out | no |
-| `ck init NAME` / `ck demo` / `ck mcp` | set up / try it / run the agent server | no |
+| `ck init NAME [--agents]` / `ck init --demo` / `ck demo` / `ck mcp` | set up / practice folder / try it / run the agent server | no |
 
-Add `--json` to any command. JSON always has `"schema": "ck/1"` and `"ok"`. Exit codes: 0 ok, 1 unexpected bug,
-2 bad usage, 3 not logged in or not joined, 4 daily limit reached, 5 Kaggle error. Every error prints a `Fix:` line
-with what to do next. ck never asks questions, so it is safe in scripts and agents.
+Add `--json` to any command (or set `CK_JSON=1`). JSON always has `"schema": "ck/1"` and `"ok"`. Exit codes: 0 ok,
+1 unexpected bug (or `ck doctor` found a failure), 2 bad usage, 3 not logged in or not joined, 4 daily limit reached,
+5 Kaggle error. Every error prints a `Fix:` line with what to do next, and in JSON has a stable `id` like
+`limit.daily` ([list](docs/errors/README.md)). The only question ck ever asks is at `ck init` in a terminal (whether
+to add the AGENTS.md note), so it is safe in scripts and agents.
 
 ### The fill queue
 
@@ -358,24 +381,78 @@ Each value says where it came from: `ck.toml`, `api`, `page` (the rules text), `
 scores) or `default`. If one is wrong, set it in the `[profile]` table of `ck.toml` and it wins over everything else.
 ck reads the competition again once a week, or now with `ck profile --refresh`.
 
-## Watching for scores (`ck watch`)
+## Watching (`ck watch`, `ck kernels`, `ck quota`)
 
-`ck watch` checks your submissions every two minutes (five for notebooks), prints each result as it comes in, and
-stops when nothing is pending. It waits longer between checks when nothing changes, and when Kaggle says it's busy.
-Ctrl-C stops it at any time. `ck watch --once` checks one time and exits, for cron jobs and agents.
+`ck watch` checks your submissions, your notebook runs, your GPU/TPU quota (every 30 minutes) and the deadlines,
+prints each change as it comes in, and stops when no submission is scoring and no tracked run is queued or running.
+`--forever` keeps going, `--once` checks one time (for timers and agents), `--only subs,kernels` picks parts.
+Only one `ck watch` runs per folder.
 
-It reports scores (and whether one is your new best), failed reruns with Kaggle's reason, and "Replaced by Private
-Rerun". The first time it runs it only notes the results you already have. To be told elsewhere, add this to
-`ck.toml`:
+Notebook runs: ck watches the versions you track. With `discover = true` under `[kernels]` in one folder's ck.toml it
+also picks up your notebooks that ran in the last day (it covers the whole account, so turn it on in one folder
+only). When a run ends it saves the log and the outputs you want under `.ck/kernels/<owner>__<notebook>/v<N>/`,
+masks tokens and keys in the log and in text outputs, and tells you if it found errors or a secret. It never cancels
+or deletes a run.
+
+```text
+$ ck kernels track alice/demo-notebook
+Tracking alice/demo-notebook v2. ck kernels shows it; ck watch tells you when it ends.
+
+$ ck kernels
+notebook                                    status    acc  time                    fetched
+alice/demo-notebook v2                      running   gpu  running about 0h 04m    -
+alice/demo-notebook v1                      complete  -    ran 0h 21m              .ck\kernels\alice__demo-notebook\v1
+Times are what ck saw at its checks, so they're about right, not exact (Kaggle gives no run times).
+
+$ ck quota
+GPU: 7.5h used, 22.5h left of 30h
+TPU: 0h used, 20h left of 20h
+Resets 2027-01-01 04:17 UTC, in 3d 23h
+```
+
+`ck kernels history owner/notebook` lists every version ck has seen, which Kaggle doesn't show anywhere.
+
+`ck watch --state` prints what ck saved at its last check without asking Kaggle (the MCP `monitor` tool gives the
+same), including whether a submit or a GPU run is OK right now:
+
+```text
+$ ck watch --state
+example-comp: state as of 2026-12-28 04:22 UTC (checked just now)
+Submit now: yes  slots 1/5 used, 4 usable
+GPU run now: yes  22.5h usable, 1/2 sessions free
+TPU run now: yes  20h usable, 1/1 sessions free
+Scoring: 1
+Notebook: alice/demo-notebook v2 running
+2026-12-28 04:22 UTC  Running: alice/demo-notebook v2
+cursor 14
+```
+
+To be told elsewhere, set it in `ck.toml` or, for every competition at once, in your user.toml:
 
 ```toml
 [watch]
 desktop = true       # a desktop notification (Windows, macOS, or Linux with notify-send)
 webhook = "https://discord.com/api/webhooks/..."   # or a Slack incoming webhook
+notify = ["submission", "kernel.error", "kernel.complete", "quota.low", "deadline"]
+quiet_hours = "23:00-07:00"   # your computer's own time; held, then sent as one message
 ```
 
-The webhook address works like a password: ck never prints or logs it, so keep `ck.toml` out of public repos.
-`--quiet` skips both for one run.
+The webhook address works like a password: ck never prints or logs it, so keep it out of public repos. `--quiet`
+skips notifications for one run.
+
+### Running it on a timer (`ck service`)
+
+```
+ck service install          # shows the plan, changes nothing
+ck service install --yes    # Windows Task Scheduler, macOS launchd or a Linux systemd user timer
+ck service status
+ck service uninstall --yes
+```
+
+It runs `ck watch --once` every 10 minutes (`[watch] interval`) for your user only, with no window on Windows, and
+writes to `.ck/service.log`. It never touches a file or task it didn't make. Without systemd it prints the crontab
+line to add yourself. Install ck for good first (`pip install compkeeper` or `uv tool install compkeeper`):
+it refuses to point a timer at uvx's temporary copy. More in [docs/scheduling.md](docs/scheduling.md).
 
 ## The day on one screen (`ck recap`)
 
@@ -408,12 +485,22 @@ display_tz = "UTC"       # e.g. "America/Chicago"; only changes how times are sh
 desktop = false          # true: desktop notification for each result from ck watch
 # webhook = "https://..."  # Discord or Slack; keep this file private
 
+[quota]
+reserve_gpu_h = 0        # GPU hours to keep for yourself (the stricter of ck.toml and user.toml wins)
+
 [profile]                # only to correct what ck detected (see ck profile)
 # direction = "lower"    # "higher" or "lower" is better
 # picks = 1              # how many final submissions you may select
 # sample = "SampleSubmissionStage2.csv"
 # file_types = [".csv", ".zip"]
 ```
+
+Settings that are about you, not one competition, go in user.toml in your config folder (`%APPDATA%\compkeeper` on
+Windows, `~/Library/Application Support/compkeeper` on macOS, `~/.config/compkeeper` on Linux): notifications, quiet
+hours, quota reserves, what `ck kernels` fetches, and account limits ck can't read from Kaggle (sessions at once,
+whether your phone is verified, your own daily cap). `ck doctor --save` creates it with every setting explained.
+`ck.toml` wins over user.toml, a flag wins over both, and for the quota reserves and your daily cap the strictest
+value wins. `ck config` shows every value and where it came from.
 
 ## Your data
 
@@ -423,9 +510,11 @@ erase it. All times are stored in UTC.
 ## What's coming
 
 compkeeper is new (0.1.0 came out on 2026-12-27; 0.2.0 added `ck profile`, `ck watch`, `ck recap`, `ck picks` and
-the notebook check) and I'm still adding to it. Next on the list:
+the notebook check; 0.3.0 added notebook runs, quota, the monitor, `ck service` and `ck doctor`) and I'm still adding
+to it. Next on the list:
 
-- short docs pages for common Kaggle questions ([#8](https://github.com/James-Liebel/compkeeper/issues/8)) and a recording of `ck demo` ([#9](https://github.com/James-Liebel/compkeeper/issues/9))
+- more pages for common Kaggle questions ([#8](https://github.com/James-Liebel/compkeeper/issues/8)); the first ones
+  are in [docs/errors](docs/errors/README.md). A recording of `ck demo` ([#9](https://github.com/James-Liebel/compkeeper/issues/9))
 - several competitions in one project
 - writing to simulation competitions (ck reads their ratings today, but sending agents is not tested yet) See [ROADMAP.md](ROADMAP.md) for what's
 planned and what isn't. If you want something else, [open an issue](https://github.com/James-Liebel/compkeeper/issues/new/choose)

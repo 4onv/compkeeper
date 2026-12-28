@@ -18,21 +18,27 @@ compkeeper is about 4,500 lines of plain Python. There are three front ends (the
 
 | File | What it does |
 |---|---|
-| `cli.py` | Parses arguments, calls `core`, prints. The `COMMANDS` table maps each command to its core call and its text renderer. Never prompts. |
+| `cli.py` | Parses arguments, calls `core`, prints. The `COMMANDS` table maps each command to its core call and its text renderer. Prompts only once, at `ck init` in a terminal (the AGENTS.md note). |
 | `mcp_server.py` | The same commands as MCP tools for agents. `build_tools()` holds the tool functions and their docs, `build_server()` registers them, `serve()` runs stdio. `CLI_COMMAND` maps each tool to its `ck` command. |
 | `core.py` | The commands as plain functions: each takes a `Context` (settings, adapter, store, clock) and returns a dict. All the submit guards live here. Nothing here prints. |
-| `adapter.py` | The only module that imports `kaggle` or reaches the network. `Adapter` is the interface (a `typing.Protocol`); `KaggleAdapter` is the real one; `FakeAdapter` is the offline one used by tests and `ck demo`. Turns every Kaggle failure into a `CkError` with a fix. |
-| `store.py` | The SQLite file `.ck/state.db`: leaderboard and quota snapshots, an append-only event log, and `submit_keys`, the ledger that stops double submits. Schema changes are numbered migrations. |
+| `adapter.py` | The only module that imports `kaggle` or reaches the network. `Adapter` is the interface (a `typing.Protocol`); `KaggleAdapter` is the real one; `FakeAdapter` is the offline one used by tests and `ck demo`. Turns every Kaggle failure into a `CkError` with a fix and an id. Also the two other network calls: the opt-in webhook and `_download` for notebook outputs. `OfflineAdapter` refuses every call (`CK_OFFLINE=1`). |
+| `store.py` | The SQLite file `.ck/state.db`: leaderboard and quota snapshots, an append-only event log (the monitor's alerts are events too; their id is the `since` cursor), `submit_keys`, the ledger that stops double submits, `kernels` (one row per notebook version) and `monitor_state` (the cached state agents read). Schema changes are numbered migrations. |
 | `lock.py` | A cross-process file lock (`.ck/submit.lock`) so only one ck can check, claim and send at a time. Standard library only, works on Windows, macOS and Linux. |
 | `queue.py` | Parses the `ck fill` queue file. |
 | `profile.py` | What differs between competitions. Pure functions: the facts ck read from Kaggle (details, pages, file list, leaderboard) plus the `[profile]` table of `ck.toml` go in, a `Profile` (kind, direction, picks, sample, file types, output file, deadlines, and a source for each) comes out. `Context.profile()` caches the facts in the store and re-reads them weekly. |
 | `fileshape.py` | Reads the columns and row count of CSV, zipped or gzipped CSV and Parquet files (a small Parquet footer reader, no pyarrow), and compares two prediction files for `ck picks`. |
 | `notify.py` | Desktop notifications for `ck watch`, with what the system already has. Best effort; never fails a command. |
-| `config.py` | Reads `ck.toml`, found by walking up from `--dir` (or the current folder). |
+| `config.py` | Reads `ck.toml`, found by walking up from `--dir` (or the current folder), and merges it with user.toml and flags through `userconf`. |
+| `userconf.py` | Every setting besides the top of ck.toml (`SPECS`), user.toml in the platform config folder, and `resolve()`: flag > ck.toml > user.toml > default, with the strictest value winning for quota reserves and the personal daily cap. |
+| `monitor.py` | One check over submissions, notebook runs, quota and deadlines (`check`), notifications with quiet hours (`deliver`), the `ck watch` loop (`run`) and the cached view agents read (`view`, `allowed_now`). |
+| `kernels.py` | `ck kernels`: tracking notebook versions, discovery of recent runs, fetching logs and outputs when a run ends, version history. Read-only on Kaggle. |
+| `scan.py` | Pure functions over a notebook log: decode Kaggle's JSON lines, find error lines, find and mask secrets. |
+| `service.py` | `ck service`: the Task Scheduler XML, launchd plist or systemd units for `ck watch --once`. The runner is injectable so tests never touch a real scheduler. |
+| `doctor.py` | `ck doctor`: setup checks, each with a status and a fix. |
 | `render.py` | Turns result dicts into the text people read. `--json` skips it and prints the dict. |
-| `errors.py` | `CkError` and its kinds. Each maps to an exit code and carries a `fix`. |
+| `errors.py` | `CkError` and its kinds. Each maps to an exit code and carries a `fix` and a stable `id` from `IDS` (a test checks every id used is listed). |
 | `timeutil.py` | Everything is stored in UTC; display zones are applied only when printing. |
-| `demo.py` | Builds the invented competition behind `ck demo`. |
+| `demo.py` | Builds the invented competition behind `ck demo`, and `demo_adapter()` behind a `demo = true` folder (`ck init --demo`). |
 
 ## What happens in a guarded submit
 

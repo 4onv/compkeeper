@@ -134,6 +134,7 @@ def init_check(ctx: Context) -> dict:
             f"You have not joined '{info.slug}' yet.",
             f"Open https://www.kaggle.com/competitions/{info.slug}, click 'Join Competition', "
             f"then run: ck init {info.slug}",
+            id="auth.not_joined",
         )
     p = ctx.profile(refresh=True)
     return {
@@ -163,61 +164,237 @@ def profile(ctx: Context, refresh: bool = False) -> dict:
     }
 
 
-def status(ctx: Context) -> dict:
-    now = ctx.now()
-    lim = ctx.adapter.limits(ctx.cfg.competition)
-    subs = ctx.adapter.submissions(ctx.cfg.competition)
-    quota = ctx.adapter.quota()
+# ---------------------------------------------------------------------------
+# one state: status, recap, watch and the MCP monitor all read it, so their numbers can't disagree
+# ---------------------------------------------------------------------------
+def usable_slots(limit: int, used: int, remaining_now: int, reserve: int, own_cap, lifetime: bool) -> tuple[int, str]:
+    """What ck may still send today, and what bounds it: the strictest of the team's daily limit, your own cap
+    (daily_submissions in user.toml), what Kaggle allows right now, and the reserve."""
+    caps = [(limit - used - reserve, "reserve" if reserve else "team")]
+    if own_cap is not None:
+        caps.append((own_cap - used - reserve, "you"))
+    caps.append((remaining_now, "lifetime" if lifetime else "team"))
+    n, bound = min(caps, key=lambda c: c[0])
+    return max(0, n), bound
+
+
+ALERT_KIND = "alert"  # events of this kind are the monitor's feed; their id is the `since` cursor
+
+
+def record_alert(ctx: Context, type_: str, key: str, text: str, data: dict | None = None) -> dict | None:
+    """Log one alert, once per key (two runs or two machines never report the same thing twice).
+    Returns the alert, or None if it was already logged."""
+    alert = {"type": type_, "text": text, **(data or {})}
+    now = iso(ctx.now())
+    event_id = ctx.store.add_event(now, ALERT_KIND, ctx.cfg.competition, alert, f"{type_}:{key}")
+    if not event_id:
+        return None
+    return {"id": event_id, "time_utc": now, **alert}  # this insert's own id, even with two writers
+
+
+def slots_view(lim, reserve: int, now, own_cap=None) -> dict:
+    """Today's slots from Kaggle's live numbers, after the reserve and your own cap."""
     reset = next_reset(now)
-    usable = max(0, min(lim.limit - lim.used_today - ctx.cfg.reserve, lim.remaining_now))
-    quota_dict = None
-    if quota is not None:
-        minute = iso(now)[:16]
-        with ctx.store.db:
-            ctx.store.db.execute(
-                "INSERT OR IGNORE INTO quota_snapshot (taken_utc, taken_minute, gpu_used_h, gpu_total_h,"
-                " tpu_used_h, tpu_total_h, refresh_utc) VALUES (?,?,?,?,?,?,?)",
-                (
-                    iso(now),
-                    minute,
-                    quota.gpu_used_h,
-                    quota.gpu_total_h,
-                    quota.tpu_used_h,
-                    quota.tpu_total_h,
-                    iso(quota.refresh) if quota.refresh else None,
-                ),
-            )
-        quota_dict = {
-            "gpu_used_hours": round(quota.gpu_used_h, 2),
-            "gpu_total_hours": round(quota.gpu_total_h, 2),
-            "gpu_left_hours": round(max(0.0, quota.gpu_total_h - quota.gpu_used_h), 2),
-            "tpu_used_hours": round(quota.tpu_used_h, 2),
-            "tpu_total_hours": round(quota.tpu_total_h, 2),
-            "tpu_left_hours": round(max(0.0, quota.tpu_total_h - quota.tpu_used_h), 2),
-            "refresh_utc": iso(quota.refresh) if quota.refresh else None,
+    usable, bound = usable_slots(lim.limit, lim.used_today, lim.remaining_now, reserve, own_cap, lim.limited_by_total)
+    return {
+        "used_today": lim.used_today,
+        "daily_limit": lim.limit,
+        "reserve": reserve,
+        "own_daily_cap": own_cap,
+        "usable_now": usable,
+        "bound_by": bound,
+        "remaining_now": lim.remaining_now,
+        "total": lim.total,
+        "lifetime_cap_reached": lim.limited_by_total,
+        "reset_utc": iso(reset),
+        "seconds_to_reset": int((reset - now).total_seconds()),
+    }
+
+
+def deadlines_view(info: CompInfo, now) -> list[dict]:
+    """The deadlines still ahead, soonest first."""
+    out = []
+    for label, when in (
+        ("Entry", info.entry_deadline),
+        ("Team merger", info.merger_deadline),
+        ("Final", info.deadline),
+    ):
+        if when and when > now:
+            out.append({"name": label, "utc": iso(when), "seconds_left": int((when - now).total_seconds())})
+    return sorted(out, key=lambda d: d["seconds_left"])
+
+
+def save_quota(ctx: Context, quota) -> None:
+    """Keep one quota snapshot per minute in the history."""
+    now = ctx.now()
+    with ctx.store.db:
+        ctx.store.db.execute(
+            "INSERT OR IGNORE INTO quota_snapshot (taken_utc, taken_minute, gpu_used_h, gpu_total_h,"
+            " tpu_used_h, tpu_total_h, refresh_utc, gpu_reserved_h, tpu_reserved_h) VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                iso(now),
+                iso(now)[:16],
+                quota.gpu_used_h,
+                quota.gpu_total_h,
+                quota.tpu_used_h,
+                quota.tpu_total_h,
+                iso(quota.refresh) if quota.refresh else None,
+                quota.gpu_reserved_h,
+                quota.tpu_reserved_h,
+            ),
+        )
+
+
+def quota_view(quota) -> dict | None:
+    """GPU/TPU hours as numbers. "left" already takes off the hours running or queued sessions hold."""
+    if quota is None:
+        return None
+
+    def left(total, used, reserved):
+        return round(max(0.0, total - used - reserved), 2)
+
+    return {
+        "gpu_used_hours": round(quota.gpu_used_h, 2),
+        "gpu_reserved_hours": round(quota.gpu_reserved_h, 2),
+        "gpu_total_hours": round(quota.gpu_total_h, 2),
+        "gpu_left_hours": left(quota.gpu_total_h, quota.gpu_used_h, quota.gpu_reserved_h),
+        "tpu_used_hours": round(quota.tpu_used_h, 2),
+        "tpu_reserved_hours": round(quota.tpu_reserved_h, 2),
+        "tpu_total_hours": round(quota.tpu_total_h, 2),
+        "tpu_left_hours": left(quota.tpu_total_h, quota.tpu_used_h, quota.tpu_reserved_h),
+        "refresh_utc": iso(quota.refresh) if quota.refresh else None,
+    }
+
+
+WEEK = timedelta(days=7)
+
+
+def quota_detail(ctx: Context, quota) -> dict:
+    """Per accelerator: used, held by running sessions, left, your reserve, usable, plus this week's burn and pace.
+
+    left = total - used - held. usable = left - your reserve (quota.reserve_*_h in user.toml or ck.toml)."""
+    now = ctx.now()
+    refresh = quota.refresh
+    week_start = refresh - WEEK if refresh else now - WEEK
+    margin = float(ctx.cfg.get("quota.alert_margin_h"))
+    out = {"refresh_utc": iso(refresh) if refresh else None, "pay_to_scale": quota.pay_to_scale}
+    out["seconds_to_refresh"] = int((refresh - now).total_seconds()) if refresh else None
+    burn_rows = ctx.store.db.execute(
+        "SELECT ref, accelerator, SUM(runtime_s) AS s FROM kernels WHERE ended_utc >= ? AND runtime_s IS NOT NULL"
+        " GROUP BY ref, accelerator ORDER BY s DESC",
+        (iso(week_start),),
+    ).fetchall()
+    for acc, total, used, held, minimum in (
+        ("gpu", quota.gpu_total_h, quota.gpu_used_h, quota.gpu_reserved_h, quota.gpu_min_h),
+        ("tpu", quota.tpu_total_h, quota.tpu_used_h, quota.tpu_reserved_h, quota.tpu_min_h),
+    ):
+        reserve = float(ctx.cfg.get(f"quota.reserve_{acc}_h"))
+        left = max(0.0, total - used - held)
+        usable = max(0.0, left - reserve)
+        elapsed_h = max(1.0, (now - week_start).total_seconds() / 3600)
+        pace = used / elapsed_h  # hours used per hour so far this week
+        lasts_h = round(left / pace, 1) if pace > 0 else None
+        out[acc] = {
+            "total_hours": round(total, 2),
+            "used_hours": round(used, 2),
+            "held_hours": round(held, 2),
+            "left_hours": round(left, 2),
+            "reserve_hours": reserve,
+            "usable_hours": round(usable, 2),
+            "minimum_hours": round(minimum, 2),
+            "low": total > 0 and usable < margin,
+            "lasts_hours_at_this_pace": lasts_h,
+            "runs_out_before_reset": bool(
+                lasts_h is not None and out["seconds_to_refresh"] and lasts_h * 3600 < out["seconds_to_refresh"]
+            ),
+            "by_notebook": [
+                {"ref": r["ref"], "hours": round(r["s"] / 3600, 2)} for r in burn_rows if r["accelerator"] == acc
+            ][:10],
         }
+    out["alert_margin_hours"] = margin
+    return out
+
+
+def quota(ctx: Context) -> dict:
+    """`ck quota`: GPU and TPU hours left this week, what running sessions hold, your reserve, and the reset."""
+    q = ctx.adapter.quota()
+    if q is None:
+        return {
+            "available": False,
+            "note": "Kaggle didn't return quota numbers (it sometimes doesn't). Try again later.",
+        }
+    save_quota(ctx, q)
+    d = {"available": True, **quota_detail(ctx, q)}
+    ctx.store.put_state("last_quota", quota_view(q), iso(ctx.now()))
+    st = ctx.store.get_state("state")
+    if st is not None:  # keep the cached state's quota current for the monitor
+        st["quota"] = quota_view(q)
+        ctx.store.put_state("state", st, st["checked_utc"])
+    ctx.store.put_state("quota_checked_utc", iso(ctx.now()), iso(ctx.now()))
+    return d
+
+
+def build_state(ctx: Context, info: CompInfo, lim, items: list[Submission], quota) -> dict:
+    """The one picture of where things stand. Pure: everything it needs is passed in or in the local store."""
+    now = ctx.now()
+    ended = bool(info.deadline and info.deadline < now)
     last = ctx.store.db.execute(
         "SELECT taken_utc FROM lb_snapshot WHERE competition=? ORDER BY id DESC LIMIT 1", (ctx.cfg.competition,)
     ).fetchone()
-    info = ctx.info()
-    ended = bool(info.deadline and info.deadline < now)
     return {
         "competition": ctx.cfg.competition,
+        "checked_utc": iso(now),
         "phase": "closed" if info.submissions_disabled else ("late" if ended else "open"),
         "final_deadline_utc": iso(info.deadline) if info.deadline else None,
-        "total_submissions": lim.total,
-        "lifetime_cap_reached": lim.limited_by_total,
-        "used_today": lim.used_today,
-        "daily_limit": lim.limit,
-        "reserve": ctx.cfg.reserve,
-        "slots_usable_now": usable,
-        "reset_utc": iso(reset),
-        "seconds_to_reset": int((reset - now).total_seconds()),
-        "pending_scores": sum(1 for s in subs if outcome(s) == "pending"),
-        "quota": quota_dict,
+        "slots": slots_view(lim, ctx.cfg.reserve, now, ctx.cfg.get("account.daily_submissions")),
+        "pending_submissions": [_sub_dict(s) for s in items if outcome(s) == "pending"],
+        "quota": quota_view(quota),
+        "deadlines": deadlines_view(info, now),
         "last_lb_snapshot_utc": last["taken_utc"] if last else None,
-        "last_lb_snapshot_age_seconds": int((now - _parse(last["taken_utc"])).total_seconds()) if last else None,
         "allow_submit": ctx.cfg.allow_submit,
+    }
+
+
+def live_state(ctx: Context, all_subs: bool = False, with_quota: bool = True) -> tuple[dict, list[Submission]]:
+    """Read Kaggle (competition, limits, submissions, quota), build the state and cache it for the monitor."""
+    info = ctx.info()
+    lim = ctx.adapter.limits(ctx.cfg.competition)
+    items = ctx.adapter.submissions(ctx.cfg.competition, all_pages=all_subs)
+    quota = ctx.adapter.quota() if with_quota else None
+    if quota is not None:
+        save_quota(ctx, quota)
+    st = build_state(ctx, info, lim, items, quota)
+    if quota is None and with_quota is False:  # keep the last quota we saw instead of forgetting it
+        st["quota"] = ctx.store.get_state("last_quota") or (ctx.store.get_state("state") or {}).get("quota")
+    if st["quota"]:
+        ctx.store.put_state("last_quota", st["quota"], st["checked_utc"])
+    ctx.store.put_state("state", st, st["checked_utc"])
+    return st, items
+
+
+def status(ctx: Context) -> dict:
+    """`ck status`: one live look at slots, pending scores and quota."""
+    now = ctx.now()
+    st, _ = live_state(ctx)
+    sl = st["slots"]
+    last = st["last_lb_snapshot_utc"]
+    return {
+        "competition": st["competition"],
+        "phase": st["phase"],
+        "final_deadline_utc": st["final_deadline_utc"],
+        "total_submissions": sl["total"],
+        "lifetime_cap_reached": sl["lifetime_cap_reached"],
+        "used_today": sl["used_today"],
+        "daily_limit": sl["daily_limit"],
+        "reserve": sl["reserve"],
+        "slots_usable_now": sl["usable_now"],
+        "reset_utc": sl["reset_utc"],
+        "seconds_to_reset": sl["seconds_to_reset"],
+        "pending_scores": len(st["pending_submissions"]),
+        "quota": st["quota"],
+        "last_lb_snapshot_utc": last,
+        "last_lb_snapshot_age_seconds": int((now - _parse(last)).total_seconds()) if last else None,
+        "allow_submit": st["allow_submit"],
     }
 
 
@@ -345,10 +522,11 @@ def _watch_event(s: Submission, new_best: bool, direction: str, rating: bool) ->
 DIRECTION_WORDS = {"higher": "higher is better", "lower": "lower is better", "unknown": "direction unknown"}
 
 
-def watch_check(ctx: Context) -> dict:
+def watch_check(ctx: Context, items: list[Submission] | None = None) -> dict:
     """One check: which of your submissions finished since the last check. Reads Kaggle; writes only .ck/."""
     prof = ctx.profile()
-    items = ctx.adapter.submissions(ctx.cfg.competition)  # the newest 100: anything still pending is among them
+    if items is None:
+        items = ctx.adapter.submissions(ctx.cfg.competition)  # the newest 100: anything still pending is among them
     _record_scores(ctx, items)
     seen = {
         r["dedupe_key"]
@@ -471,8 +649,8 @@ def recap(ctx: Context, snap: bool = True) -> dict:
     since = parse_iso(last["ts_utc"]) if last else now - timedelta(days=1)
     was_pending = set(last.get("pending_refs", [])) if last else set()
 
-    lim = ctx.adapter.limits(ctx.cfg.competition)
-    items = ctx.adapter.submissions(ctx.cfg.competition, all_pages=True)
+    st, items = live_state(ctx, all_subs=True, with_quota=False)
+    sl = st["slots"]
     _record_scores(ctx, items)
     new = [
         s
@@ -493,21 +671,13 @@ def recap(ctx: Context, snap: bool = True) -> dict:
         change = rank_then["your_rank"] - rank_now["your_rank"]  # positive = you moved up
 
     info = ctx.info()  # deadlines read fresh: hosts do move them
-    deadlines = []
-    for label, when in (
-        ("Entry", info.entry_deadline),
-        ("Team merger", info.merger_deadline),
-        ("Final", info.deadline),
-    ):
-        if when and when > now:
-            deadlines.append({"name": label, "utc": iso(when), "seconds_left": int((when - now).total_seconds())})
+    deadlines = st["deadlines"]
     if info.deadline and info.deadline <= now:
         notes.append(
             "The competition has ended."
             + (" Late submissions are still scored, but not ranked." if prof.late_submissions else "")
         )
 
-    reset = next_reset(now)
     pending = [s for s in items if outcome(s) == "pending"]
     ctx.store.add_event(iso(now), "recap", ctx.cfg.competition, {"pending_refs": [s.ref for s in pending]})
     return {
@@ -515,11 +685,11 @@ def recap(ctx: Context, snap: bool = True) -> dict:
         "taken_utc": iso(now),
         "since_utc": iso(since),
         "first_recap": last is None,
-        "used_today": lim.used_today,
-        "daily_limit": lim.limit,
-        "reserve": ctx.cfg.reserve,
-        "slots_usable_now": max(0, min(lim.limit - lim.used_today - ctx.cfg.reserve, lim.remaining_now)),
-        "seconds_to_reset": int((reset - now).total_seconds()),
+        "used_today": sl["used_today"],
+        "daily_limit": sl["daily_limit"],
+        "reserve": sl["reserve"],
+        "slots_usable_now": sl["usable_now"],
+        "seconds_to_reset": sl["seconds_to_reset"],
         "pending": len(pending),
         "new_results": [_sub_dict(s) for s in new],
         "kind": prof.kind,
@@ -957,6 +1127,7 @@ class Slots:
     usable: int  # what ck may still send now, after the reserve
     late: bool = False  # after the final deadline, while Kaggle still takes submissions
     capped: bool = False  # Kaggle's lifetime cap (not the daily limit) is what stops you
+    bound_by: str = "team"  # team | reserve | you (daily_submissions in user.toml) | lifetime
 
 
 def _live_slots(ctx: Context) -> Slots:
@@ -966,9 +1137,12 @@ def _live_slots(ctx: Context) -> Slots:
         raise AuthError(
             f"You have not joined '{info.slug}'.",
             f"Open https://www.kaggle.com/competitions/{info.slug}, click 'Join Competition', accept the rules.",
+            id="auth.not_joined",
         )
     closed = UsageError(
-        "This competition has closed, so it takes no more submissions.", "Check the deadline on its page."
+        "This competition has closed, so it takes no more submissions.",
+        "Check the deadline on its page.",
+        id="submit.closed",
     )
     if info.submissions_disabled:
         raise closed
@@ -986,14 +1160,16 @@ def _live_slots(ctx: Context) -> Slots:
     limit = lim.limit
     if late:  # after the deadline Kaggle may allow more than the daily limit; it says how many
         limit = max(limit, lim.used_today + lim.remaining_now)
-    usable = min(limit - lim.used_today - ctx.cfg.reserve, lim.remaining_now)
-    return Slots(lim.used_today, limit, max(0, usable), late, lim.limited_by_total)
+    own = None if late else ctx.cfg.get("account.daily_submissions")
+    usable, bound = usable_slots(limit, lim.used_today, lim.remaining_now, ctx.cfg.reserve, own, lim.limited_by_total)
+    return Slots(lim.used_today, limit, usable, late, lim.limited_by_total, bound)
 
 
 def _cap_error(total: int) -> LimitError:
     return LimitError(
         f"Lifetime cap reached: Kaggle allows this team no more submissions in this competition ({total} so far).",
         "Nothing to wait for: the cap does not reset. Choose your final picks with: ck picks",
+        id="limit.lifetime",
     )
 
 
@@ -1003,14 +1179,28 @@ def _limit_error(ctx: Context, slots: Slots) -> LimitError:
         return _cap_error(used)
     left = int((next_reset(ctx.now()) - ctx.now()).total_seconds())
     h, m = left // 3600, left % 3600 // 60
+    own = ctx.cfg.get("account.daily_submissions")
+    if slots.bound_by == "you" and used < limit:
+        return LimitError(
+            f"Your own daily cap is reached: {used} used today, daily_submissions = {own} in user.toml "
+            f"(the team's limit is {limit}).",
+            f"Raise daily_submissions in {ctx.cfg.user_path or 'user.toml'}, or wait for the reset at 00:00 UTC "
+            f"(in {h}h {m:02d}m).",
+            id="limit.yours",
+            retry_after_s=left,
+        )
     if used >= limit:
         return LimitError(
             f"Daily limit reached: {used} of {limit} submissions used today.",
             f"Wait for the reset at 00:00 UTC (in {h}h {m:02d}m). Check with: ck status",
+            id="limit.daily",
+            retry_after_s=left,
         )
     return LimitError(
         f"Only the reserved slots are left: {used} of {limit} used, reserve is {ctx.cfg.reserve}.",
         "Lower 'reserve' in ck.toml to use them, or wait for the reset at 00:00 UTC. Check with: ck status",
+        id="limit.reserve",
+        retry_after_s=left,
     )
 
 
@@ -1068,11 +1258,15 @@ def _waiting_error(state: str) -> UsageError:
             "that ck cannot match to it.",
             "Run: ck subs --sync and look at the submissions near that time. If one is yours, nothing more to do. "
             "If not, retry with --again.",
+            id="submit.unclear",
+            settle_with="ck subs --sync",
         )
     return UsageError(
         "An earlier run of this submission stopped before Kaggle confirmed it, and Kaggle does not list it yet.",
         "Run: ck subs --sync. If Kaggle still lists nothing new after 30 minutes, ck lets you retry by itself "
         "(or add --again to retry right now).",
+        id="submit.unclear",
+        settle_with="ck subs --sync",
     )
 
 
@@ -1108,6 +1302,7 @@ def _send(ctx: Context, entry: queue_mod.Entry, key: str, by: str) -> dict:
             kind = "submit_failed"
         else:  # timeout / connection / server error: it may have gone through, so stay pending
             kind = "submit_unknown"
+            _saved_state_after_send(ctx)  # it may count: better to under-report the slots than over-report
         st.add_event(
             iso(ctx.now()),
             kind,
@@ -1125,7 +1320,21 @@ def _send(ctx: Context, entry: queue_mod.Entry, key: str, by: str) -> dict:
         "slots_left_after": max(0, usable - 1),
     }
     st.add_event(iso(ctx.now()), "submit_sent", ctx.cfg.competition, event)
+    _saved_state_after_send(ctx)
     return {"result": "sent", "ref": ref}
+
+
+def _saved_state_after_send(ctx: Context) -> None:
+    """A submit changes the slots: count it in the saved state and mark it stale, so the monitor and allowed_now
+    don't report the old numbers until the next check."""
+    saved = ctx.store.get_state("state")
+    if not saved:
+        return
+    slots = saved.get("slots") or {}
+    slots["used_today"] = int(slots.get("used_today") or 0) + 1
+    slots["usable_now"] = max(0, int(slots.get("usable_now") or 0) - 1)
+    saved["slots"], saved["stale"] = slots, True
+    ctx.store.put_state("state", saved, saved["checked_utc"])
 
 
 def _output_file(ctx: Context, entry: queue_mod.Entry) -> str:
@@ -1186,13 +1395,16 @@ def check_notebook(ctx: Context, entry: queue_mod.Entry) -> dict:
     if run.status == "missing":
         problem = f"Kaggle has no version {entry.version} of the notebook {entry.kernel} (or it is not yours to see)."
         fix = f"Check the notebook name and the version number on {page} (Save Version makes a new one)."
+        nid = "notebook.missing"
     elif run.status in ("queued", "running"):
         problem = f"Version {target} is still {run.status}. Kaggle submits a saved version only after it finishes."
-        fix = f"Wait until it finishes ({page}), then submit again. `ck watch` can't see notebooks; check the page."
+        fix = f"Wait until it finishes ({page}), then submit again. `ck kernels` shows when it ends."
+        nid = "notebook.not_finished"
     elif run.status != "complete":
         why = f": {run.failure.strip()[:300]}" if run.failure else ""
         problem = f"Version {target} did not finish ({run.status}){why}."
         fix = "Fix the error, save a new version, and submit that version number."
+        nid = "notebook.failed"
     elif prof.inference_api:
         result["notes"].append(
             f"Version {target} finished. This competition scores through its own API, so there is no output file "
@@ -1206,10 +1418,11 @@ def check_notebook(ctx: Context, entry: queue_mod.Entry) -> dict:
             f"Make the notebook write {out_file} and save a new version, or pass -f with the name it writes "
             "(it must be the name the competition asks for)."
         )
+        nid = "notebook.no_output"
     else:
         result["notes"].append(f"Version {target} finished and wrote {out_file}.")
         return result
-    return {"ok": False, "problems": [problem], "notes": result["notes"], "fix": fix}
+    return {"ok": False, "problems": [problem], "notes": result["notes"], "fix": fix, "id": nid}
 
 
 def _key(ctx: Context, entry: queue_mod.Entry, again: bool = False) -> str:
@@ -1231,6 +1444,7 @@ def _require_allowed(ctx: Context) -> None:
         raise UsageError(
             "Submitting is turned off in ck.toml (allow_submit = false).",
             "Set allow_submit = true in ck.toml to let ck submit.",
+            id="submit.off",
         )
 
 
@@ -1259,7 +1473,11 @@ def submit(
     with _submit_lock(ctx, confirm):
         check = _prepare(ctx, entry, from_cli, allow_outside)
         if not check["ok"]:
-            raise UsageError("The pre-submit check failed: " + " ".join(check["problems"]), check["fix"] or "")
+            raise UsageError(
+                "The pre-submit check failed: " + " ".join(check["problems"]),
+                check["fix"] or "",
+                id=check.get("id", "file.check"),
+            )
         slots = _live_slots(ctx)
         plan = {
             "competition": ctx.cfg.competition,
@@ -1411,6 +1629,32 @@ def log(ctx: Context, limit: int = 20) -> dict:
             }
         )
     return {"competition": ctx.cfg.competition, "events": out[-limit:], "total": len(out)}
+
+
+def config_show(ctx: Context) -> dict:
+    """`ck config`: every setting, its effective value and where it came from. Reads only local files."""
+    from . import userconf
+
+    rows = []
+    for key, spec in userconf.SPECS.items():
+        value, source = ctx.cfg.settings.get(key, (ctx.cfg.get(key), "default"))
+        if key == "watch.webhook" and value:
+            value = "(set; hidden because it works like a password)"
+        rows.append({"key": key, "value": value, "source": source, "help": spec.help})
+    top = [
+        {"key": "reserve", "value": ctx.cfg.reserve, "source": "ck.toml", "help": "Daily slots ck never uses."},
+        {"key": "allow_submit", "value": ctx.cfg.allow_submit, "source": "ck.toml", "help": "false = read-only."},
+        {"key": "check_notebook", "value": ctx.cfg.check_notebook, "source": "ck.toml", "help": "Notebook check."},
+    ]
+    return {
+        "competition": ctx.cfg.competition,
+        "ck_toml": str(ctx.cfg.root / "ck.toml"),
+        "user_toml": str(ctx.cfg.user_path) if ctx.cfg.user_path else None,
+        "user_toml_exists": bool(ctx.cfg.user_path and ctx.cfg.user_path.is_file()),
+        "state_dir": str(ctx.cfg.state_dir),
+        "settings": top + rows,
+        "unknown": [k for k in userconf.ASK_ONCE if ctx.cfg.get(k) is None],
+    }
 
 
 TABLES = ["lb_snapshot", "lb_row", "quota_snapshot", "events", "submit_keys", "profile_facts"]

@@ -37,6 +37,15 @@ class Env:
         self.clock["t"] += timedelta(**kw)
 
 
+@pytest.fixture(autouse=True)
+def no_real_user_config(tmp_path_factory, monkeypatch):
+    """Tests never read the user.toml or the .ck state folder of whoever runs them."""
+    monkeypatch.setenv("CK_USER_CONFIG", str(tmp_path_factory.mktemp("userconf") / "user.toml"))
+    monkeypatch.delenv("CK_STATE_DIR", raising=False)
+    monkeypatch.delenv("CK_OFFLINE", raising=False)
+    monkeypatch.delenv("CK_JSON", raising=False)
+
+
 @pytest.fixture
 def env(tmp_path):
     return Env(tmp_path)
@@ -45,3 +54,21 @@ def env(tmp_path):
 @pytest.fixture
 def make_env(tmp_path):
     return lambda **kw: Env(tmp_path, **kw)
+
+
+@pytest.fixture(autouse=True)
+def no_real_scheduler(monkeypatch):
+    """Tests never ask the real Task Scheduler, launchd or systemd anything."""
+    import subprocess
+
+    from compkeeper import service
+
+    monkeypatch.setattr(service, "_run", lambda cmd: subprocess.CompletedProcess(cmd, 1, "", "not installed"))
+
+
+@pytest.fixture(autouse=True)
+def no_real_ck_on_path(monkeypatch):
+    """ck doctor runs `ck --version`; tests stub it so they don't depend on what's installed."""
+    from compkeeper import doctor
+
+    monkeypatch.setattr(doctor, "_path_ck", lambda found: doctor._item("ck on PATH", "ok", found))
