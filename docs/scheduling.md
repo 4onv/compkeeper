@@ -1,6 +1,25 @@
 # Run ck on a schedule
 
-ck has no background process. Let your computer run the same commands every day. All of them are safe to run twice.
+## Watching: `ck service`
+
+`ck service install --yes` sets up `ck watch --once` every 10 minutes with your system's own scheduler: a Task
+Scheduler task on Windows (run with pythonw, so no window), a launchd agent on macOS, or a systemd user timer on
+Linux. It's for your user only and needs no admin rights. Without `--yes` it only prints the plan.
+
+```
+ck service install          # the plan: which file it writes and which command it runs
+ck service install --yes
+ck service status           # installed or not, the last check, the end of .ck/service.log
+ck service uninstall --yes
+```
+
+Each check reads Kaggle a few times at most and sends the alerts your [watch] settings ask for. Change how often
+with `interval = "15m"` under `[watch]` in ck.toml or user.toml, then install again.
+
+## Daily jobs: cron or Task Scheduler
+
+`ck fill` and `ck lb snap` aren't part of `ck service`, because `ck fill --yes` sends submissions and that should be
+your own choice. Let your computer run them every day. All of them are safe to run twice.
 
 ## Linux / macOS (cron)
 

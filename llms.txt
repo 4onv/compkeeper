@@ -2,24 +2,35 @@
 
 > Let your AI agent run your Kaggle competition without burning your submissions. `ck` is a small open-source CLI,
 > Python library and MCP server that works with Kaggle: guarded submits (daily limit, reserve, no double submits, file
-> and notebook checks, audit log), the leaderboard history Kaggle does not keep, and the daily routine (watch for
-> scores, recap, final picks). Works with any competition: file, notebook, simulation, no leaderboard.
-> Independent tool; not made by Kaggle.
+> and notebook checks, audit log), notebook run monitoring (status, logs and outputs fetched, errors and secrets
+> found), GPU/TPU quota, the leaderboard history Kaggle does not keep, and the daily routine (watch, recap, final
+> picks). Works with any competition: file, notebook, simulation, no leaderboard. Independent tool; not made by Kaggle.
 
 ## Docs
 - [README](README.md): quickstart, commands, fill queue, MCP setup for Claude Code / Codex / Cursor
 - [SAFETY](SAFETY.md): what ck can and cannot do, each guard and its test, how to verify a release
 - [Agent skill](skills/compkeeper/SKILL.md): how an agent should use ck
+- [Agents guide](docs/agents.md): Claude Code plugin, AGENTS.md note, the monitor tool, keeping state fresh
+- [Kaggle errors](docs/errors/README.md): one page per Kaggle error message, and every ck error id
 - [AGENTS.md](AGENTS.md): short rules for agents using or editing this repo
-- [Scheduling](docs/scheduling.md): run `ck fill` and `ck lb snap` daily with cron or Task Scheduler
+- [Scheduling](docs/scheduling.md): `ck service` for watching, cron or Task Scheduler for daily jobs
 - [Roadmap](ROADMAP.md) and [Changelog](CHANGELOG.md)
 
 ## Common questions
+- "How many Kaggle submissions do I have left today": `ck status` ([page](docs/errors/submissions-left-today.md)).
 - "Kaggle daily submission limit reached": `ck status` shows slots left and the 00:00 UTC reset.
+- "Kaggle 429 Too Many Requests": run one `ck watch` and read `ck watch --state` ([page](docs/errors/429-too-many-requests.md)).
+- "Kaggle 403 Forbidden / accept the rules": join on the rules page; `ck doctor` checks it ([page](docs/errors/403-forbidden-accept-rules.md)).
 - "Kaggle leaderboard history": `ck lb snap` daily, then `ck lb history --top 10`.
 - "Submit to a Kaggle code competition from the command line": `ck submit -k owner/notebook -v 3 -m msg --yes`.
-- "Kaggle GPU quota left": `ck status`.
+- "Kaggle GPU quota left": `ck quota` ([page](docs/errors/gpu-quota-left.md)).
+- "Tell me when my Kaggle notebook finishes or fails": `ck kernels track owner/notebook`, then `ck watch` ([page](docs/errors/notebook-threw-exception.md)).
+- "Kaggle notebook stuck on Queued": `ck kernels` shows how long ([page](docs/errors/notebook-stuck-queued.md)).
+- "Maximum batch GPU session count reached": `ck kernels` lists what holds your sessions ([page](docs/errors/maximum-batch-gpu-session-count.md)).
+- "Download a Kaggle notebook's log and outputs when it ends": tracked runs are fetched into `.ck/kernels/`.
 - "Is lower better in this Kaggle competition / which sample file / how many final picks": `ck profile`.
 - "Tell me when my Kaggle submission is scored": `ck watch` (desktop or Discord/Slack webhook optional).
+- "Run a Kaggle check every 10 minutes in the background": `ck service install --yes`.
 - "Which Kaggle submissions should I select for the final score": `ck picks`.
 - "Did my Kaggle notebook version finish before I submit it": `ck submit -k owner/notebook -v N -m msg` checks it.
+- "Try it without joining a competition": `ck init --demo`.
