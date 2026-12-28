@@ -167,14 +167,28 @@ def profile(ctx: Context, refresh: bool = False) -> dict:
 # ---------------------------------------------------------------------------
 # one state: status, recap, watch and the MCP monitor all read it, so their numbers can't disagree
 # ---------------------------------------------------------------------------
-def slots_view(lim, reserve: int, now) -> dict:
-    """Today's slots from Kaggle's live numbers, after the reserve."""
+def usable_slots(limit: int, used: int, remaining_now: int, reserve: int, own_cap, lifetime: bool) -> tuple[int, str]:
+    """What ck may still send today, and what bounds it: the strictest of the team's daily limit, your own cap
+    (daily_submissions in user.toml), what Kaggle allows right now, and the reserve."""
+    caps = [(limit - used - reserve, "reserve" if reserve else "team")]
+    if own_cap is not None:
+        caps.append((own_cap - used - reserve, "you"))
+    caps.append((remaining_now, "lifetime" if lifetime else "team"))
+    n, bound = min(caps, key=lambda c: c[0])
+    return max(0, n), bound
+
+
+def slots_view(lim, reserve: int, now, own_cap=None) -> dict:
+    """Today's slots from Kaggle's live numbers, after the reserve and your own cap."""
     reset = next_reset(now)
+    usable, bound = usable_slots(lim.limit, lim.used_today, lim.remaining_now, reserve, own_cap, lim.limited_by_total)
     return {
         "used_today": lim.used_today,
         "daily_limit": lim.limit,
         "reserve": reserve,
-        "usable_now": max(0, min(lim.limit - lim.used_today - reserve, lim.remaining_now)),
+        "own_daily_cap": own_cap,
+        "usable_now": usable,
+        "bound_by": bound,
         "remaining_now": lim.remaining_now,
         "total": lim.total,
         "lifetime_cap_reached": lim.limited_by_total,
@@ -250,7 +264,7 @@ def build_state(ctx: Context, info: CompInfo, lim, items: list[Submission], quot
         "checked_utc": iso(now),
         "phase": "closed" if info.submissions_disabled else ("late" if ended else "open"),
         "final_deadline_utc": iso(info.deadline) if info.deadline else None,
-        "slots": slots_view(lim, ctx.cfg.reserve, now),
+        "slots": slots_view(lim, ctx.cfg.reserve, now, ctx.cfg.get("account.daily_submissions")),
         "pending_submissions": [_sub_dict(s) for s in items if outcome(s) == "pending"],
         "quota": quota_view(quota),
         "deadlines": deadlines_view(info, now),
@@ -1028,6 +1042,7 @@ class Slots:
     usable: int  # what ck may still send now, after the reserve
     late: bool = False  # after the final deadline, while Kaggle still takes submissions
     capped: bool = False  # Kaggle's lifetime cap (not the daily limit) is what stops you
+    bound_by: str = "team"  # team | reserve | you (daily_submissions in user.toml) | lifetime
 
 
 def _live_slots(ctx: Context) -> Slots:
@@ -1060,8 +1075,9 @@ def _live_slots(ctx: Context) -> Slots:
     limit = lim.limit
     if late:  # after the deadline Kaggle may allow more than the daily limit; it says how many
         limit = max(limit, lim.used_today + lim.remaining_now)
-    usable = min(limit - lim.used_today - ctx.cfg.reserve, lim.remaining_now)
-    return Slots(lim.used_today, limit, max(0, usable), late, lim.limited_by_total)
+    own = None if late else ctx.cfg.get("account.daily_submissions")
+    usable, bound = usable_slots(limit, lim.used_today, lim.remaining_now, ctx.cfg.reserve, own, lim.limited_by_total)
+    return Slots(lim.used_today, limit, usable, late, lim.limited_by_total, bound)
 
 
 def _cap_error(total: int) -> LimitError:
@@ -1078,6 +1094,16 @@ def _limit_error(ctx: Context, slots: Slots) -> LimitError:
         return _cap_error(used)
     left = int((next_reset(ctx.now()) - ctx.now()).total_seconds())
     h, m = left // 3600, left % 3600 // 60
+    own = ctx.cfg.get("account.daily_submissions")
+    if slots.bound_by == "you" and used < limit:
+        return LimitError(
+            f"Your own daily cap is reached: {used} used today, daily_submissions = {own} in user.toml "
+            f"(the team's limit is {limit}).",
+            f"Raise daily_submissions in {ctx.cfg.user_path or 'user.toml'}, or wait for the reset at 00:00 UTC "
+            f"(in {h}h {m:02d}m).",
+            id="limit.yours",
+            retry_after_s=left,
+        )
     if used >= limit:
         return LimitError(
             f"Daily limit reached: {used} of {limit} submissions used today.",
@@ -1503,6 +1529,32 @@ def log(ctx: Context, limit: int = 20) -> dict:
             }
         )
     return {"competition": ctx.cfg.competition, "events": out[-limit:], "total": len(out)}
+
+
+def config_show(ctx: Context) -> dict:
+    """`ck config`: every setting, its effective value and where it came from. Reads only local files."""
+    from . import userconf
+
+    rows = []
+    for key, spec in userconf.SPECS.items():
+        value, source = ctx.cfg.settings.get(key, (ctx.cfg.get(key), "default"))
+        if key == "watch.webhook" and value:
+            value = "(set; hidden because it works like a password)"
+        rows.append({"key": key, "value": value, "source": source, "help": spec.help})
+    top = [
+        {"key": "reserve", "value": ctx.cfg.reserve, "source": "ck.toml", "help": "Daily slots ck never uses."},
+        {"key": "allow_submit", "value": ctx.cfg.allow_submit, "source": "ck.toml", "help": "false = read-only."},
+        {"key": "check_notebook", "value": ctx.cfg.check_notebook, "source": "ck.toml", "help": "Notebook check."},
+    ]
+    return {
+        "competition": ctx.cfg.competition,
+        "ck_toml": str(ctx.cfg.root / "ck.toml"),
+        "user_toml": str(ctx.cfg.user_path) if ctx.cfg.user_path else None,
+        "user_toml_exists": bool(ctx.cfg.user_path and ctx.cfg.user_path.is_file()),
+        "state_dir": str(ctx.cfg.state_dir),
+        "settings": top + rows,
+        "unknown": [k for k in userconf.ASK_ONCE if ctx.cfg.get(k) is None],
+    }
 
 
 TABLES = ["lb_snapshot", "lb_row", "quota_snapshot", "events", "submit_keys", "profile_facts"]

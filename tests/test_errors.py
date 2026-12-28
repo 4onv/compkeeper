@@ -42,3 +42,7 @@ def test_json_errors_from_the_cli_have_the_id(env, capsys):
     err = json.loads(capsys.readouterr().out)["error"]
     assert err["id"] == "limit.daily" and err["retry_after_s"] > 0 and err["fix"]
 
+
+def test_no_config_has_its_own_id(tmp_path, capsys):
+    assert main(["--dir", str(tmp_path), "--json", "status"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["id"] == "usage.no_config"

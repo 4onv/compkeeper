@@ -127,7 +127,7 @@ def test_watch_settings_are_checked(env):
     for bad, words in (
         ('webhook = "http://example.com/x"', "https://"),
         ('desktop = "yes"', "true or false"),
-        ("sound = true", "only hold"),
+        ("sound = true", "unknown setting: sound"),
         ("reserve = 1", "inside the [watch] table"),
     ):
         toml.write_text(base.replace("desktop = false", bad, 1), encoding="utf-8")

@@ -54,12 +54,16 @@ def test_ck_never_reads_credentials_while_running_every_command(env, monkeypatch
     capsys.readouterr()
 
 
-def test_ck_reads_only_its_own_environment_variable():
+def test_ck_reads_only_its_own_environment_variables():
+    """ck reads its own CK_* settings and the standard config-folder variables, nothing else (no secrets)."""
+    import re
+
+    allowed = {"CK_BY", "CK_USER_CONFIG", "CK_STATE_DIR", "CK_OFFLINE", "CK_JSON", "APPDATA", "XDG_CONFIG_HOME"}
     for path in SRC.glob("*.py"):
         text = path.read_text(encoding="utf-8")
-        for call in ("os.environ", "getenv"):
-            if call in text:
-                assert path.name == "cli.py" and text.count("CK_BY") == 2, f"{path.name} reads the environment"
+        names = re.findall(r"(?:environ\.get|getenv|environ\[)\(?\s*[\"']([A-Z_]+)[\"']", text)
+        assert set(names) <= allowed, f"{path.name} reads {set(names) - allowed}"
+        assert text.count("os.environ") == len(re.findall(r"os\.environ(?:\.get\(|\[)", text)), path.name
 
 
 def test_no_network_libraries_outside_the_adapter():

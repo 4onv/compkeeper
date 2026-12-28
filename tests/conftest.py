@@ -37,6 +37,15 @@ class Env:
         self.clock["t"] += timedelta(**kw)
 
 
+@pytest.fixture(autouse=True)
+def no_real_user_config(tmp_path_factory, monkeypatch):
+    """Tests never read the user.toml or the .ck state folder of whoever runs them."""
+    monkeypatch.setenv("CK_USER_CONFIG", str(tmp_path_factory.mktemp("userconf") / "user.toml"))
+    monkeypatch.delenv("CK_STATE_DIR", raising=False)
+    monkeypatch.delenv("CK_OFFLINE", raising=False)
+    monkeypatch.delenv("CK_JSON", raising=False)
+
+
 @pytest.fixture
 def env(tmp_path):
     return Env(tmp_path)

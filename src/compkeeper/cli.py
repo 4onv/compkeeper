@@ -39,12 +39,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"compkeeper {__version__}")
     p.add_argument("--json", action="store_true", help="print machine-readable JSON (schema ck/1)")
     p.add_argument("--dir", default=".", help="project folder that holds ck.toml (default: current folder)")
+    p.add_argument("--tz", help='show times in this zone for this run, e.g. "America/Chicago" or "local"')
     sub = p.add_subparsers(dest="cmd", parser_class=_Parser, metavar="command")
 
     def add(name, help_, **kw):
         sp = sub.add_parser(name, help=help_, description=help_, **kw)
         sp.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="print JSON")
         sp.add_argument("--dir", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+        sp.add_argument("--tz", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
         return sp
 
     sp = add("submit", "Send ONE guarded submission (shows a plan unless --yes)")
@@ -96,6 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("init", "Create ck.toml and the local history for a competition")
     sp.add_argument("competition", help="the competition name from its URL, e.g. titanic")
     sp.add_argument("--force", action="store_true", help="overwrite an existing ck.toml")
+    add("config", "Every setting, its value and where it came from (ck.toml, user.toml or default)")
     add("demo", "Try compkeeper on invented sample data (no Kaggle account needed)")
     add("mcp", "Run the MCP server so an AI agent can use ck")
     return p
@@ -108,8 +111,8 @@ def _out(args, command: str, data: dict, text: str, tz: str = "UTC") -> None:
         print(text)
 
 
-def make_context(root: Path, adapter=None) -> core.Context:
-    cfg: Config = load(root)
+def make_context(root: Path, adapter=None, flags: dict | None = None) -> core.Context:
+    cfg: Config = load(root, flags)
     return core.Context(cfg, adapter or KaggleAdapter(), Store(cfg.db_path))
 
 
@@ -164,6 +167,7 @@ COMMANDS = {
     "fill": (lambda ctx, a: core.fill(ctx, a.yes, a.by), render.fill),
     "log": (lambda ctx, a: core.log(ctx, a.n), render.log),
     "export": (lambda ctx, a: core.export(ctx, a.format, str(Path(a.out))), render.export),
+    "config": (lambda ctx, a: core.config_show(ctx), render.config),
 }
 
 
@@ -184,7 +188,7 @@ def run(args, adapter=None) -> int:
 
     name = f"lb {args.action}" if cmd == "lb" else cmd
     call, show = COMMANDS[name]
-    ctx = make_context(Path(args.dir), adapter)
+    ctx = make_context(Path(args.dir), adapter, _flags(args))
     try:
         d = call(ctx, args)
         _out(args, name, d, show(d, ctx.cfg.display_tz))
@@ -195,6 +199,14 @@ def run(args, adapter=None) -> int:
         return EXIT_OK
     finally:
         ctx.store.close()
+
+
+def _flags(args) -> dict:
+    """Settings given on the command line for this run (they win over ck.toml and user.toml)."""
+    flags = {"display_tz": getattr(args, "tz", None)}
+    if getattr(args, "interval", None):
+        flags["watch.interval"] = max(60, args.interval)
+    return flags
 
 
 def _init(args, adapter) -> int:
@@ -293,9 +305,12 @@ def main(argv=None, adapter=None) -> int:
     _safe_console()
     try:
         args = build_parser().parse_args(argv)
+        if os.environ.get("CK_JSON") == "1":  # agents and CI: JSON without passing --json every time
+            args.json = True
         return run(args, adapter)
     except CkError as e:
-        if args is not None and getattr(args, "json", False) or "--json" in (argv or sys.argv[1:]):
+        as_json = os.environ.get("CK_JSON") == "1" or "--json" in (argv or sys.argv[1:])
+        if args is not None and getattr(args, "json", False) or as_json:
             print(json.dumps({"schema": SCHEMA, "ok": False, "error": e.to_dict()}, indent=2))
         else:
             print(f"Error: {e.message}", file=sys.stderr)

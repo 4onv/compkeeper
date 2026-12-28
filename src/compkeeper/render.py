@@ -337,3 +337,23 @@ def picks(d: dict, tz: str) -> str:
     else:
         lines.append(d["how_to_select"])
     return "\n".join(lines)
+
+
+def config(d: dict, tz: str) -> str:
+    """`ck config`: every setting with its value and source."""
+    user = d["user_toml"] + ("" if d["user_toml_exists"] else "  (not created yet: ck doctor --save)")
+    lines = [f"ck.toml:   {d['ck_toml']}", f"user.toml: {user}", f"state:     {d['state_dir']}", ""]
+    width = max(len(r["key"]) for r in d["settings"]) + 2
+    for r in d["settings"]:
+        value = "unknown" if r["value"] is None else r["value"]
+        if isinstance(value, list):
+            value = ", ".join(value)
+        lines.append(f"{r['key']:<{width}}{str(value):<34} ({r['source']})")
+    if d["unknown"]:
+        lines.append("")
+        lines.append("ck can't read these from Kaggle, so they show as unknown: " + ", ".join(d["unknown"]) + ".")
+        lines.append("Set them once in user.toml (ck doctor says how).")
+    lines.append(
+        "Sources: flag > ck.toml > user.toml > default. Quota reserves and daily_submissions take the strictest."
+    )
+    return "\n".join(lines)
