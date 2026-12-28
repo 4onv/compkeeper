@@ -23,7 +23,8 @@ def test_skill_description_triggers_on_kaggle_work_and_links_are_absolute():
     text = SKILL.read_text(encoding="utf-8")
     front = text.split("---")[1]
     description = " ".join(front.split("description:", 1)[1].split())
-    assert description.startswith("> Kaggle competition") and len(description) < 1536
+    # a plain quoted string: some directory importers show a folded ">" literally
+    assert description.startswith('"Kaggle competition') and len(description) < 1536
     for words in ("kaggle competitions submit", "429", "GPU or TPU quota", "leaderboard history", "final submissions"):
         assert words in description
     assert not re.search(r"\]\((?!https?://)", text), "relative links break in a copied plugin"

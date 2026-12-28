@@ -4,6 +4,13 @@ All notable changes. Versions follow SemVer. Store changes always ship a migrati
 
 ## Unreleased
 
+- `ck init --demo` now also writes `preds_example.csv`, a file that matches the practice competition's sample, so
+  `ck check` and the `ck submit` plan can be tried right away. On Windows it no longer crashes when nothing is typed
+  at the AGENTS.md question (an agent's shell, or input from NUL); it answers no. The demo banner on a submit plan
+  no longer says something "went" anywhere.
+- The skill's README has example prompts, a no-account way to try it, what it runs, sends and stores, and
+  troubleshooting. The skill description is a plain one-line string, since some directory importers showed the
+  folded YAML form wrongly.
 - The licence files said "Copyright 2018 Kaggle Inc" in the appendix, copied by mistake from the template. They
   now say "Copyright 2026 James Liebel". compkeeper is independent and not made by Kaggle (see NOTICE).
 - MCP tool names changed; set `CK_MCP_LEGACY_NAMES=1` for the old ones. Every tool is now snake_case verb_noun

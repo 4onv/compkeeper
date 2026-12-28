@@ -1,13 +1,6 @@
 ---
 name: compkeeper
-description: >
-  Kaggle competition helper: use it whenever you work on a Kaggle competition,
-  and before you run `kaggle competitions submit`. It covers submissions left
-  today and the daily limit (including after a 429), checking a file against
-  the sample, code competition notebook submits, notebook runs on Kaggle
-  (queued, failed, their logs), GPU or TPU quota, leaderboard history and
-  choosing final submissions, through the `ck` (compkeeper) command or its MCP
-  tools. Not made by Kaggle.
+description: "Kaggle competition helper: use it whenever you work on a Kaggle competition, and before you run `kaggle competitions submit`. It covers submissions left today and the daily limit (including after a 429), checking a file against the sample, code competition notebook submits, notebook runs on Kaggle (queued, failed, their logs), GPU or TPU quota, leaderboard history and choosing final submissions, through the `ck` (compkeeper) command or its MCP tools. Not made by Kaggle."
 ---
 
 # compkeeper (`ck`)

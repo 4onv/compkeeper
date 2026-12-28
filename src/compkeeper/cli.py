@@ -245,7 +245,7 @@ def run(args, adapter=None) -> int:
         text = show(d, ctx.cfg.display_tz)
         if ctx.cfg.demo and name in ("submit", "fill"):  # nobody should think a real submit happened
             d["demo"] = True
-            text = "DEMO folder: this went to the invented Kaggle, nothing reached kaggle.com.\n" + text
+            text = "DEMO folder: only the invented Kaggle is used, nothing reaches kaggle.com.\n" + text
         _out(args, name, d, text)
         if d.get("ok") is False:  # `ck check` found problems
             return UsageError.exit_code
@@ -314,7 +314,11 @@ def _ask_agents(args) -> bool:
         return True
     if args.no_agents or args.json or not sys.stdin.isatty():
         return False
-    answer = input("Add a short note to AGENTS.md so coding agents in this folder submit through ck? [y/N] ")
+    try:
+        answer = input("Add a short note to AGENTS.md so coding agents in this folder submit through ck? [y/N] ")
+    except EOFError:  # Windows reports NUL as a terminal, so isatty() can't rule out an empty stdin
+        print()
+        return False
     return answer.strip().lower() in ("y", "yes")
 
 
@@ -328,11 +332,16 @@ def _init_demo(args, root: Path) -> int:
     text = "demo = true  # practice project on invented data: nothing reaches Kaggle\n" + text
     cfg_path.write_text(text + "\n[kernels]\ndiscover = true\n", encoding="utf-8")
     build_demo(root).store.close()  # a few days of invented leaderboard history
+    example = root / "preds_example.csv"  # matches the invented sample (id,label x 100), so check/submit can be tried
+    if not example.exists():
+        rows = "".join(f"{i},0.5\n" for i in range(1, 101))
+        example.write_text("id,label\n" + rows, encoding="utf-8", newline="\n")
     extra = agents_note(root, args.yes) if _ask_agents(args) else {}
-    out = {"config": str(cfg_path), "demo": True, **extra}
+    out = {"config": str(cfg_path), "demo": True, "example_file": str(example), **extra}
     text = (
         f"Practice folder ready: {root} (invented competition 'example-comp', no Kaggle calls).\n"
         "Try: ck status, ck recap, ck kernels, ck quota, ck watch --state,\n"
+        "     ck check preds_example.csv, ck submit preds_example.csv -m test   (plan only),\n"
         "     ck submit -k alice/demo-notebook -v 1 -m test   (plan only; --yes sends to the invented Kaggle)\n"
         "MCP: ck mcp --dir " + str(root) + (f"\nAGENTS.md: {extra['agents_note']}" if extra else "")
     )

@@ -1,6 +1,8 @@
 """ck init --demo (practice without joining anything) and the AGENTS.md note."""
 
+import io
 import json
+import sys
 
 from compkeeper.cli import AGENTS_START, main
 
@@ -42,3 +44,27 @@ def test_init_does_not_ask_when_not_interactive(env, tmp_path, capsys):
     folder.mkdir()
     assert main(["--dir", str(folder), "init", "example-comp"], adapter=env.fake) == 0
     assert not (folder / "AGENTS.md").exists()
+
+
+def test_demo_init_survives_an_empty_stdin_that_claims_to_be_a_terminal(tmp_path, monkeypatch):
+    # Windows reports NUL as a terminal: isatty() is True but input() hits EOF at once.
+    class EmptyTty(io.StringIO):
+        def isatty(self):
+            return True
+
+    monkeypatch.setattr(sys, "stdin", EmptyTty(""))
+    assert main(["--dir", str(tmp_path), "init", "--demo"]) == 0
+    assert (tmp_path / "ck.toml").exists()
+    assert not (tmp_path / "AGENTS.md").exists()
+
+
+def test_demo_folder_has_an_example_file_that_passes_check_and_plans_a_submit(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("CK_OFFLINE", "1")
+    assert main(["--dir", str(tmp_path), "init", "--demo", "--no-agents"]) == 0
+    assert (tmp_path / "preds_example.csv").exists()
+    capsys.readouterr()
+    assert main(["--dir", str(tmp_path), "--json", "check", "preds_example.csv"]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"] is True
+    assert main(["--dir", str(tmp_path), "--json", "submit", "preds_example.csv", "-m", "try", "--by", "t"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["ok"] is True and plan.get("sent") in (False, None)
