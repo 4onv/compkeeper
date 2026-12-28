@@ -224,3 +224,20 @@ def test_text_outputs_are_masked_too(env):
     assert hexkey not in saved and "KAGGLE_KEY=01234...ef" in saved
     secret = next(a for a in out["alerts"] if a["type"] == "kernel.secret")
     assert "train.log" in secret["text"] and hexkey not in json.dumps(out)
+
+
+def test_session_counts_use_the_machine_type_and_forget_untracked_runs(env):
+    """Review S2: track .../vN stored no accelerator (counted as cpu), and untracked runs stayed busy forever."""
+    run = env.fake.add_run("alice/train", 1, "queued", accelerator="gpu")
+    kernels.track(env.ctx, "alice/train/v1")
+    kernels.check(env.ctx)
+    assert kernels.active_sessions(env.ctx) == {"gpu": 1}
+    kernels.untrack(env.ctx, "alice/train")
+    run.status = "complete"
+    assert kernels.active_sessions(env.ctx) == {}
+    other = env.fake.add_run("alice/other", 1, "queued")
+    kernels.track(env.ctx, "alice/other/v1")
+    other.status = "new_status_kaggle_added"
+    kernels.check(env.ctx)
+    row = kernels.history(env.ctx, "alice/other")["versions"][0]
+    assert row["status"] == "unknown"  # checked again next time instead of being forgotten

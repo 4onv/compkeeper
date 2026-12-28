@@ -81,6 +81,9 @@ def track(ctx: Context, text: str) -> dict:
                 id="api.not_found",
             )
         version, accelerator = info.version, info.accelerator
+    else:  # the machine type decides which session cap the run counts against
+        info = ctx.adapter.kernel_info(ref)
+        accelerator = info.accelerator if info else None
     new = _upsert(ctx, ref, version, "track", accelerator)
     return {"ref": ref, "version": version, "new": new, "note": None if new else "Already tracked."}
 
@@ -134,7 +137,12 @@ def check(ctx: Context) -> dict:
     for row in rows:
         ref, v = row["ref"], row["version"]
         run = ctx.adapter.kernel_status(ref, v)
-        status, sets = run.status, {"status": run.status, "updated_utc": iso(now)}
+        status = run.status if run.status in ACTIVE + ENDED else "unknown"  # a new Kaggle status: ask again later
+        sets = {"status": status, "updated_utc": iso(now)}
+        if not row["accelerator"] and status in ("queued", "running"):
+            info = ctx.adapter.kernel_info(ref)
+            if info:
+                sets["accelerator"] = info.accelerator
         seen_active = row["status"] in ("queued", "running") or row["how"] == "track"
         if status == "queued":
             if not row["queued_since_utc"]:
@@ -407,7 +415,8 @@ def history(ctx: Context, text: str) -> dict:
 
 def active_sessions(ctx: Context) -> dict:
     """Queued or running batch sessions ck knows about, per accelerator (a queued run holds a slot too)."""
-    rows = ctx.store.db.execute(
-        "SELECT accelerator, COUNT(*) AS n FROM kernels WHERE status IN ('queued','running') GROUP BY accelerator"
+    rows = ctx.store.db.execute(  # tracked rows only: untracked ones are no longer checked, so their status is old
+        "SELECT accelerator, COUNT(*) AS n FROM kernels WHERE tracked=1 AND status IN ('queued','running')"
+        " GROUP BY accelerator"
     ).fetchall()
     return {(r["accelerator"] or "cpu"): r["n"] for r in rows}
