@@ -324,6 +324,7 @@ def quota(ctx: Context) -> dict:
         }
     save_quota(ctx, q)
     d = {"available": True, **quota_detail(ctx, q)}
+    ctx.store.put_state("last_quota", quota_view(q), iso(ctx.now()))
     st = ctx.store.get_state("state")
     if st is not None:  # keep the cached state's quota current for the monitor
         st["quota"] = quota_view(q)
@@ -363,7 +364,9 @@ def live_state(ctx: Context, all_subs: bool = False, with_quota: bool = True) ->
         save_quota(ctx, quota)
     st = build_state(ctx, info, lim, items, quota)
     if quota is None and with_quota is False:  # keep the last quota we saw instead of forgetting it
-        st["quota"] = (ctx.store.get_state("state") or {}).get("quota")
+        st["quota"] = ctx.store.get_state("last_quota") or (ctx.store.get_state("state") or {}).get("quota")
+    if st["quota"]:
+        ctx.store.put_state("last_quota", st["quota"], st["checked_utc"])
     ctx.store.put_state("state", st, st["checked_utc"])
     return st, items
 

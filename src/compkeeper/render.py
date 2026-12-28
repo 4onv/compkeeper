@@ -345,7 +345,9 @@ def config(d: dict, tz: str) -> str:
     lines = [f"ck.toml:   {d['ck_toml']}", f"user.toml: {user}", f"state:     {d['state_dir']}", ""]
     width = max(len(r["key"]) for r in d["settings"]) + 2
     for r in d["settings"]:
-        value = "unknown" if r["value"] is None else r["value"]
+        value = r["value"]
+        if value is None:
+            value = "unknown" if r["key"] in d["unknown"] else "none"
         if isinstance(value, list):
             value = ", ".join(value)
         lines.append(f"{r['key']:<{width}}{str(value):<34} ({r['source']})")

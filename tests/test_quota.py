@@ -56,3 +56,12 @@ def test_real_adapter_reads_held_and_minimum_hours_as_timedeltas(monkeypatch):
     a._api = NS(quota_view=lambda: resp)
     q = a.quota()
     assert (q.gpu_used_h, q.gpu_total_h, q.gpu_reserved_h, q.gpu_min_h, q.tpu_total_h) == (7, 30, 1.5, 30, 0)
+
+
+def test_quota_read_before_any_state_still_reaches_the_monitor(env):
+    from compkeeper import monitor
+
+    env.fake.quota_value = Quota(5, 30, 0, 20, env.clock["t"] + timedelta(days=2))
+    core.quota(env.ctx)  # no saved state yet
+    view = monitor.view(env.ctx)
+    assert view["quota"]["gpu_left_hours"] == 25 and view["allowed_now"]["push"]["gpu"]["hours_usable"] == 25
