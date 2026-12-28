@@ -113,3 +113,30 @@ def test_both_adapters_implement_the_adapter_interface():
     for cls in (KaggleAdapter, FakeAdapter):
         missing = {n for n in wanted if not callable(getattr(cls, n, None))}
         assert not missing, f"{cls.__name__} is missing {missing}"
+
+
+def test_not_joined_reads_say_join_and_accept_the_rules_not_bad_options(monkeypatch):
+    """Kaggle answers a submissions read with 400 when you haven't joined; ck says what to do instead."""
+    from compkeeper.adapter import CompInfo
+    from compkeeper.errors import ApiError, AuthError
+
+    a = KaggleAdapter(min_interval=0)
+    monkeypatch.setattr(a, "_sdk", lambda fn: (_ for _ in ()).throw(ApiError("400 ListSubmissions", "", True, 400)))
+    info = CompInfo("Titanic", "Titanic", None, 10, joined=False)
+    monkeypatch.setattr(a, "comp_info", lambda slug: info)
+    with pytest.raises(AuthError) as e:
+        a.submissions("Titanic")
+    assert "not joined 'titanic'" in e.value.message and "/competitions/titanic/rules" in e.value.fix
+    info.joined = True  # joined: the 400 is something else, so it is kept
+    with pytest.raises(ApiError):
+        a.submissions("titanic")
+
+
+def test_kaggle_paging_chatter_is_kept_off_stderr(capsys):
+    from compkeeper.adapter import _kaggle_streams
+
+    with _kaggle_streams(sys.stderr):
+        print("Next Page Token = abc123")
+        print("a real warning")
+    err = capsys.readouterr().err
+    assert "Next Page Token" not in err and "a real warning" in err

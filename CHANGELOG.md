@@ -2,6 +2,23 @@
 
 All notable changes. Versions follow SemVer. Store changes always ship a migration.
 
+## 0.2.1 (unreleased)
+
+Fixes from a first-time user walkthrough.
+
+- A competition you haven't joined (or whose rules you haven't accepted) now says that, with a link to the rules
+  page, instead of "Kaggle rejected the request: 400 ... check the names and options you gave".
+- MCP: when a tool fails, the result is now an MCP tool error (`isError: true`), with ck's JSON (`error.code`,
+  `error.fix`) kept as the body. Clients that only look at `isError` used to see success. The server also sends short
+  instructions when a client connects: start with `recap`, plan before `confirm=true`, don't edit `ck.toml`.
+- A failed `ck init` no longer leaves a `.ck/` folder behind, and the competition name is lowercased like Kaggle's
+  URLs (`ck init Titanic` works and links the right page).
+- Kaggle's own "Next Page Token = ..." line no longer shows up on stderr.
+- README: one short quick start that says to join the competition and accept its rules first, `python -m compkeeper`
+  for Windows PCs that block `ck.exe` (also as an MCP config), and the duplicate sections are gone.
+- The MCP Registry entry has a title and a description that start with "Kaggle", and PyPI has more keywords, so
+  searching for "kaggle" finds ck.
+
 ## 0.2.0 (2026-12-28)
 
 ck now works with any Kaggle competition, and helps with the daily routine.

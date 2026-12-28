@@ -127,3 +127,17 @@ def test_mcp_watch_recap_and_picks_answer_like_the_cli(env):
     assert recap["ok"] and recap["best"]["public_score"] == 0.8
     picks = tools["picks"]()
     assert picks["suggested"][0]["description"] == "first" and "Use for Final Score" in picks["how_to_select"]
+
+
+def test_ck_errors_are_mcp_tool_errors_with_the_json_kept(tmp_path):
+    import json
+
+    from compkeeper.adapter import FakeAdapter
+    from compkeeper.mcp_server import INSTRUCTIONS, _as_tool_result
+
+    status = _as_tool_result(build_tools(tmp_path, FakeAdapter())["status"])
+    result = status()
+    dumped = result.model_dump(by_alias=True)
+    assert dumped["isError"] is True and dumped["structuredContent"]["error"]["fix"]
+    assert json.loads(dumped["content"][0]["text"])["error"]["code"] == "usage"
+    assert "confirm=true" in INSTRUCTIONS and len(INSTRUCTIONS) < 800

@@ -9,7 +9,6 @@
 [![compkeeper on Glama](https://glama.ai/mcp/servers/James-Liebel/compkeeper/badges/score.svg)](https://glama.ai/mcp/servers/James-Liebel/compkeeper)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-james-liebel-compkeeper-61bccb3e/badge.svg)](https://www.tensorblock.co/mcp/servers/github-james-liebel-compkeeper-61bccb3e)
 
-
 **Let your AI agent run your Kaggle competition without burning your submissions.**
 
 compkeeper is a small open-source command-line tool, Python library and MCP server that works with Kaggle. It does
@@ -29,13 +28,30 @@ scores are better, which sample file to compare with, and how many final picks y
 `ck status`, `ck subs`, `ck log`, `ck export` and `ck demo`. Every command has `--json`. `ck mcp` runs an MCP server
 for Claude Code, Claude Desktop, Codex, Cursor, VS Code and other agents.
 
-## Try it in three lines
+## Quick start
+
+Before you start: join the competition on kaggle.com and accept its rules. Kaggle won't show your submissions or
+take one until you do, and ck can't do that part for you.
 
 ```bash
-pip install compkeeper         # or skip installing: uvx compkeeper demo
+pip install compkeeper         # or try it without installing: uvx compkeeper demo
 ck demo                        # invented data, no Kaggle account used, nothing sent
-ck init titanic                # then point it at a competition you joined
+kaggle auth login              # once; ck uses the official kaggle login
+
+mkdir my-comp && cd my-comp
+ck init titanic                # the name from the competition URL
+ck profile                     # the rules ck found: kind, which way is better, picks, sample file
+ck status                      # slots left today, reset time, GPU/TPU quota
+ck submit preds.csv -m "first try"          # shows a plan only
+ck submit preds.csv -m "first try" --yes    # really sends it
+ck watch                                    # waits for the score, then prints it
 ```
+
+If `ck` doesn't run (on some Windows PCs Application Control blocks the `ck.exe` file pip makes), use
+`python -m compkeeper` instead. It's the same program: `python -m compkeeper demo`, `python -m compkeeper init titanic`.
+
+Python 3.11 to 3.14 on Windows, macOS and Linux. Kaggle's daily count resets at 00:00 UTC; ck stores UTC and can
+show your own zone (`display_tz` in `ck.toml`).
 
 Here's the real output of `ck demo`:
 
@@ -160,7 +176,21 @@ command = "uvx"
 args = ["compkeeper", "mcp", "--dir", "/path/to/my-comp"]
 ```
 
-With `pip install compkeeper` instead of uv, use `"command": "ck"` and drop `"compkeeper"` from the args. Desktop
+With `pip install compkeeper` instead of uv, use `"command": "ck"` and drop `"compkeeper"` from the args. If
+Windows blocks `ck.exe` or `uvx.exe`, run it through Python instead:
+
+```json
+{
+  "mcpServers": {
+    "compkeeper": {
+      "command": "python",
+      "args": ["-m", "compkeeper", "mcp", "--dir", "C:/Users/you/my-comp"]
+    }
+  }
+}
+```
+
+For Claude Code that's `claude mcp add compkeeper -- python -m compkeeper mcp --dir C:/Users/you/my-comp`. Desktop
 apps sometimes don't see your shell's PATH; if the server doesn't start, put the full path to `uvx` or `ck` in
 `command` (`which uvx` on macOS/Linux, `where uvx` on Windows).
 
@@ -200,31 +230,7 @@ submit for me: checks before anything is sent, and a record of what happened.
 | Leaderboard over time | today's board only | `ck lb snap` + `ck lb history`, kept in a local SQLite file |
 | Agent interface | CLI text | `--json` on every command (`"schema": "ck/1"`), stable exit codes, MCP server, SKILL.md |
 
-## 60-second quickstart
-
-```bash
-pip install compkeeper         # or: pipx install compkeeper, or run without installing: uvx compkeeper demo
-kaggle auth login              # once; ck uses the official kaggle login
-ck demo                        # try it on invented data first (no Kaggle account used)
-
-mkdir my-comp && cd my-comp
-ck init titanic                # the name from the competition URL; you must have joined it
-ck profile                     # the rules ck found: kind, which way is better, picks, sample file
-ck status                      # slots left today, reset time, quota
-ck lb snap                     # save a leaderboard snapshot (run it daily)
-ck lb history --top 10         # your rank/score over time and the gap to #1 and #10
-
-ck submit preds.csv -m "first try"          # shows a plan only
-ck submit preds.csv -m "first try" --yes    # really sends it
-ck watch                                    # waits for the score, then prints it
-ck recap                                    # tomorrow morning: the day on one screen
-```
-
-Python 3.11 to 3.14 on Windows, macOS and Linux (3.11 because the `kaggle` package needs it). `python -m compkeeper`
-works too if `ck` isn't on your PATH. Time zones: Kaggle's daily count resets at 00:00 UTC; ck stores UTC and can show
-your own zone (`display_tz` in `ck.toml`).
-
-### Logging in to Kaggle
+## Logging in to Kaggle
 
 ck never handles your token. The official `kaggle` package does the login, so any setup that works for
 `kaggle competitions list` works for ck:
@@ -310,8 +316,6 @@ score through their own API have no output file, so ck only checks that the vers
 Re-running the same notebook version is a new submission (scores vary by host): use `--again` / `again=true`, or a `daily` queue line.
 
 For code competitions, `output_file` in `ck.toml` names the file your notebook writes (`ck init` sets it from the sample submission, e.g. `submission.parquet`). `-f` on the command line, `output_file` in MCP, or `-f` on a queue line override it. If it is wrong Kaggle answers 400 and ck says so.
-
-### Interrupted submits
 
 ### Late submissions
 

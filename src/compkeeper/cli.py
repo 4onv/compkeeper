@@ -198,18 +198,26 @@ def run(args, adapter=None) -> int:
 
 
 def _init(args, adapter) -> int:
-    slug = args.competition.rstrip("/").split("/")[-1]
+    slug = args.competition.rstrip("/").split("/")[-1].lower()  # Kaggle names are lowercase
     root = Path(args.dir).resolve()
     cfg_path = root / "ck.toml"
     if cfg_path.exists() and not args.force:
         raise UsageError("ck.toml already exists here.", "Edit it, or run: ck init " + slug + " --force")
     cfg = Config(competition=slug, root=root)
-    ctx = core.Context(cfg, adapter or KaggleAdapter(), Store(cfg.db_path))
+    ctx = core.Context(cfg, adapter or KaggleAdapter(), Store(":memory:"))  # nothing on disk until it worked
     try:
         info = core.init_check(ctx)  # login + joined check happens before we write anything
+        facts = ctx.store.get_facts(slug)
     finally:
         ctx.store.close()
     write_default(root, slug, info["output_file"])
+    store = Store(cfg.db_path)
+    try:
+        if facts:
+            taken = facts.pop("taken_utc")
+            store.put_facts(slug, taken, facts)
+    finally:
+        store.close()
     p = info["profile"]
     text = (
         f"Ready: {info['title']} ({slug}). Daily limit: {info['daily_limit'] or 'unknown'}.\n"

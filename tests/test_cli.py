@@ -156,3 +156,9 @@ def test_read_only_folder_gives_a_clear_error(proj, capsys, monkeypatch):
     monkeypatch.setattr(store.sqlite3, "connect", refuse)
     code, _, err = run(proj, capsys, "status")
     assert code == 2 and "can't write" in err.lower() and "Traceback" not in err
+
+
+def test_failed_init_leaves_no_ck_folder(tmp_path, capsys):
+    assert main(["init", "Example-Comp", "--dir", str(tmp_path)], adapter=FakeAdapter(joined=False)) == 3
+    assert not (tmp_path / ".ck").exists() and not (tmp_path / "ck.toml").exists()
+    assert "competitions/example-comp" in capsys.readouterr().err  # the name is lowercased like Kaggle's URLs

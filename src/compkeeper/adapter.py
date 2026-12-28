@@ -35,6 +35,16 @@ LOGIN_FIX = (
 _KAGGLE_LOGIN_HELP = "Authentication required to call the Kaggle API."  # first line of kaggle's generic help
 
 
+def not_joined(slug: str) -> AuthError:
+    """The one message for "you can't read or send here yet": not joined, or the rules not accepted."""
+    slug = slug.lower()
+    return AuthError(
+        f"You have not joined '{slug}' yet, or not accepted its rules, so Kaggle won't show your submissions.",
+        f"Open https://www.kaggle.com/competitions/{slug}/rules, click 'Join Competition' and accept the rules, "
+        "then run the command again.",
+    )
+
+
 def _version_tuple(text: str) -> tuple[int, ...]:
     return tuple(int(x) for x in re.findall(r"\d+", text)[:3])
 
@@ -151,6 +161,30 @@ def rank_rows(rows: list[tuple[str, float | None]]) -> list[LbRow]:
     return out
 
 
+class _QuietStream(io.TextIOBase):
+    """Passes kaggle's printing on to `out`, minus its paging chatter ("Next Page Token = ..."), which looks like
+    an error to a person or an agent reading stderr."""
+
+    NOISE = ("Next Page Token",)
+
+    def __init__(self, out):
+        self.out, self.buf = out, ""
+
+    def write(self, text: str) -> int:
+        self.buf += text
+        while "\n" in self.buf:
+            line, self.buf = self.buf.split("\n", 1)
+            if not line.strip().startswith(self.NOISE):
+                self.out.write(line + "\n")
+        return len(text)
+
+    def flush(self) -> None:
+        if self.buf and not self.buf.strip().startswith(self.NOISE):
+            self.out.write(self.buf)
+        self.buf = ""
+        self.out.flush()
+
+
 @contextlib.contextmanager
 def _kaggle_streams(out):
     """Run kaggle code with stand-in streams. kaggle prints to stdout, and without a login it calls exit(),
@@ -158,10 +192,12 @@ def _kaggle_streams(out):
     A stand-in stdin also means a kaggle prompt can never wait for an answer."""
     saved = sys.stdin
     sys.stdin = io.StringIO()
+    quiet = _QuietStream(out)
     try:
-        with contextlib.redirect_stdout(out):
+        with contextlib.redirect_stdout(quiet):
             yield
     finally:
+        quiet.flush()
         sys.stdin = saved
 
 
@@ -279,9 +315,22 @@ class KaggleAdapter:
             tags=[t.name for t in (c.tags or []) if t is not None and t.name],
         )
 
+    def _why_refused(self, slug: str, e) -> Exception:
+        """Kaggle answers a submissions read with 400 or 403 when you haven't joined: say that, not "bad options"."""
+        if getattr(e, "status", None) not in (400, 403):
+            return e
+        try:
+            joined = self.comp_info(slug).joined
+        except (ApiError, AuthError, UsageError):
+            return e
+        return e if joined else not_joined(slug)
+
     def limits(self, slug: str) -> Limits:
         api = self._client()
-        lim = self._call(api.competition_get_submission_limits, slug)
+        try:
+            lim = self._call(api.competition_get_submission_limits, slug)
+        except (ApiError, AuthError) as e:
+            raise self._why_refused(slug, e) from e
         info = self.comp_info(slug)
         limit = info.max_daily or (lim.num_today + lim.num_allowed_now)
         return Limits(
@@ -304,7 +353,10 @@ class KaggleAdapter:
             req.group = group or SubmissionGroup.SUBMISSION_GROUP_ALL
             req.page_size = 100
             req.page_token = token
-            resp = self._sdk(lambda k, req=req: k.competitions.competition_api_client.list_submissions(req))
+            try:
+                resp = self._sdk(lambda k, req=req: k.competitions.competition_api_client.list_submissions(req))
+            except (ApiError, AuthError) as e:
+                raise self._why_refused(slug, e) from e
             out += [s for s in (resp.submissions or []) if s is not None]
             token = resp.next_page_token
             if not token:
@@ -515,12 +567,14 @@ def _translate(e: Exception, status: int | None):
     if status == 401:
         return AuthError("Kaggle did not accept your login (HTTP 401).", LOGIN_FIX)
     if status == 403:
-        return AuthError(
+        err = AuthError(
             "Kaggle refused the request (HTTP 403). Most often you have not joined this competition or accepted "
             "its rules yet.",
             "Open the competition page on kaggle.com, click 'Join Competition' and accept the rules, then try again. "
             "If you already joined, log in again: kaggle auth login.",
         )
+        err.status = 403
+        return err
     if status == 404:
         return ApiError(
             "Kaggle could not find that competition or notebook.",
