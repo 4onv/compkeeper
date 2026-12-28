@@ -16,7 +16,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from . import profile as profile_mod
@@ -1609,8 +1609,21 @@ LOG_LABELS = {
 UNCLEAR_HINT = "unclear: check `ck subs --sync`"
 
 
-def log(ctx: Context, limit: int = 20) -> dict:
+def log(ctx: Context, limit: int = 20, by: str | None = None, since: str | None = None) -> dict:
+    since_dt = None
+    if since is not None:
+        try:
+            since_dt = datetime.strptime(since, "%Y-%m-%d").replace(tzinfo=UTC)
+        except (TypeError, ValueError):
+            raise UsageError(
+                f"--since must be a UTC date like 2027-01-01, got {since!r}.",
+                "Example: ck log --since 2027-01-01",
+            ) from None
     rows = [e for e in ctx.store.events() if e["kind"] in LOG_LABELS and e["competition"] == ctx.cfg.competition]
+    if by is not None:
+        rows = [e for e in rows if e["data"].get("by") == by]
+    if since_dt is not None:
+        rows = [e for e in rows if parse_iso(e["ts_utc"]) >= since_dt]
     out = []
     for e in rows:
         label = LOG_LABELS[e["kind"]]
@@ -1633,7 +1646,8 @@ def log(ctx: Context, limit: int = 20) -> dict:
                 "detail": detail,
             }
         )
-    return {"competition": ctx.cfg.competition, "events": out[-limit:], "total": len(out)}
+    filters = {"by": by, "since": since} if by is not None or since is not None else None
+    return {"competition": ctx.cfg.competition, "events": out[-limit:], "total": len(out), "filters": filters}
 
 
 def config_show(ctx: Context) -> dict:
