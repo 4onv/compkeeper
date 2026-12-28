@@ -59,8 +59,8 @@ def test_database_from_the_future_is_refused_with_a_fix(tmp_path):
 
 def test_events_are_deduplicated(tmp_path):
     s = Store(tmp_path / "s.db")
-    assert s.add_event("t", "score_seen", "c", {}, "k1") is True
-    assert s.add_event("t", "score_seen", "c", {}, "k1") is False
+    assert s.add_event("t", "score_seen", "c", {}, "k1") == 1  # the new event id
+    assert s.add_event("t", "score_seen", "c", {}, "k1") == 0
     assert s.add_event("t", "score_seen", "c", {}, None) and s.add_event("t", "score_seen", "c", {}, None)
     assert len(s.events()) == 3
 

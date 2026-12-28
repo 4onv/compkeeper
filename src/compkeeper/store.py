@@ -155,14 +155,14 @@ class Store:
                 )
 
     # -- events -----------------------------------------------------------
-    def add_event(self, ts: str, kind: str, competition: str, data: dict, dedupe_key: str | None = None) -> bool:
-        """Append an event. Returns False if this dedupe_key was already logged."""
+    def add_event(self, ts: str, kind: str, competition: str, data: dict, dedupe_key: str | None = None) -> int:
+        """Append an event. Returns its id, or 0 (falsy) if this dedupe_key was already logged."""
         with self.db:
             cur = self.db.execute(
                 "INSERT OR IGNORE INTO events (ts_utc, kind, competition, dedupe_key, data) VALUES (?,?,?,?,?)",
                 (ts, kind, competition, dedupe_key, json.dumps(data, sort_keys=True)),
             )
-        return cur.rowcount == 1
+        return int(cur.lastrowid or 0) if cur.rowcount == 1 else 0
 
     def events(self, kind: str | None = None) -> list[dict]:
         sql = "SELECT * FROM events" + (" WHERE kind=?" if kind else "") + " ORDER BY id"

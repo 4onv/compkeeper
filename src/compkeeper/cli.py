@@ -240,7 +240,11 @@ def run(args, adapter=None) -> int:
     ctx = make_context(Path(args.dir), adapter, _flags(args))
     try:
         d = call(ctx, args)
-        _out(args, name, d, show(d, ctx.cfg.display_tz))
+        text = show(d, ctx.cfg.display_tz)
+        if ctx.cfg.demo and name in ("submit", "fill"):  # nobody should think a real submit happened
+            d["demo"] = True
+            text = "DEMO folder: this went to the invented Kaggle, nothing reached kaggle.com.\n" + text
+        _out(args, name, d, text)
         if d.get("ok") is False:  # `ck check` found problems
             return UsageError.exit_code
         if d.get("error"):  # `ck fill` stopped part way

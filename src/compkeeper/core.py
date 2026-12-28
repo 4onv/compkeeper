@@ -185,10 +185,11 @@ def record_alert(ctx: Context, type_: str, key: str, text: str, data: dict | Non
     """Log one alert, once per key (two runs or two machines never report the same thing twice).
     Returns the alert, or None if it was already logged."""
     alert = {"type": type_, "text": text, **(data or {})}
-    if not ctx.store.add_event(iso(ctx.now()), ALERT_KIND, ctx.cfg.competition, alert, f"{type_}:{key}"):
+    now = iso(ctx.now())
+    event_id = ctx.store.add_event(now, ALERT_KIND, ctx.cfg.competition, alert, f"{type_}:{key}")
+    if not event_id:
         return None
-    row = ctx.store.db.execute("SELECT id, ts_utc FROM events ORDER BY id DESC LIMIT 1").fetchone()
-    return {"id": row["id"], "time_utc": row["ts_utc"], **alert}
+    return {"id": event_id, "time_utc": now, **alert}  # this insert's own id, even with two writers
 
 
 def slots_view(lim, reserve: int, now, own_cap=None) -> dict:

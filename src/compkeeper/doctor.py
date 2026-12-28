@@ -45,8 +45,9 @@ def check_install() -> list[dict]:
         if mcp
         else _item("mcp package", "warn", "No mcp package, so ck mcp won't start.", 'pip install "compkeeper[mcp]"')
     )
-    if shutil.which("ck"):
-        out.append(_item("ck on PATH", "ok", shutil.which("ck") or ""))
+    found = shutil.which("ck")
+    if found:
+        out.append(_path_ck(found))
     else:
         out.append(
             _item(
@@ -57,6 +58,25 @@ def check_install() -> list[dict]:
             )
         )
     return out
+
+
+def _path_ck(found: str) -> dict:
+    """The ck on PATH may be another install, or blocked by Windows Application Control: run it and compare."""
+    import subprocess
+
+    try:
+        r = subprocess.run([found, "--version"], capture_output=True, text=True, timeout=20)
+        said = (r.stdout + r.stderr).strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        return _item("ck on PATH", "warn", f"{found} doesn't run ({e}).", "Use python -m compkeeper instead of ck.")
+    if r.returncode != 0 or __version__ not in said:
+        return _item(
+            "ck on PATH",
+            "warn",
+            f"{found} is a different install or doesn't run (it said: {said[:80] or 'nothing'}).",
+            "Use python -m compkeeper, or reinstall so ck on PATH is this one.",
+        )
+    return _item("ck on PATH", "ok", found)
 
 
 def check_user_config() -> tuple[list[dict], userconf.UserConfig | None]:
@@ -101,6 +121,9 @@ def check_project(ctx) -> list[dict]:
         out.append(_item("ck.toml", "warn", "No ck.toml in this folder or above.", "ck init <competition>"))
         return out
     out.append(_item("ck.toml", "ok", f"{ctx.cfg.root / 'ck.toml'} ({ctx.cfg.competition})"))
+    if ctx.cfg.demo:
+        out.append(_item("demo", "ok", "This is a demo folder: invented data, no Kaggle login is used or checked."))
+        return out
     try:
         info = ctx.adapter.comp_info(ctx.cfg.competition)
         out.append(_item("login", "ok", "Kaggle accepted the login."))

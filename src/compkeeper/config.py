@@ -37,7 +37,7 @@ class Config:
     user_path: Path | None = None  # where user.toml is (or would be)
 
     def get(self, key: str):
-        """The effective value of a setting (flag > CK_* > ck.toml > user.toml > default)."""
+        """The effective value of a setting (flag > ck.toml > user.toml > default)."""
         if key in self.settings:
             return self.settings[key][0]
         if key in self.ck_values:

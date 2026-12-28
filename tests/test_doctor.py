@@ -47,3 +47,35 @@ def test_doctor_without_a_project_and_save_never_overwrites(tmp_path, capsys):
     assert checks(capsys)[0]["saved"] is None and path.read_text(encoding="utf-8") == "# mine\n"
     assert main(["--dir", str(tmp_path), "doctor"]) == 0
     assert "fix: ck init <competition>" in capsys.readouterr().out
+
+
+def test_a_different_ck_on_path_is_a_warning(monkeypatch):
+    """Review N2: the ck on PATH can be another install, or one Windows Application Control blocks."""
+    import importlib
+    import subprocess
+
+    from compkeeper import doctor
+
+    real = importlib.reload(doctor)._path_ck  # the real function, not the conftest stub
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "compkeeper 0.1.0", ""))
+    assert real("C:/old/ck.exe")["status"] == "warn"
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, f"compkeeper {doctor.__version__}", "")
+    )
+    assert real("C:/new/ck.exe")["status"] == "ok"
+
+
+def test_doctor_in_a_demo_folder_says_so(tmp_path, capsys):
+    assert main(["--dir", str(tmp_path), "init", "--demo", "--no-agents"]) == 0
+    capsys.readouterr()
+    assert main(["--dir", str(tmp_path), "--json", "doctor"]) == 0
+    _, c = checks(capsys)
+    assert "login" not in c and "demo" in c["demo"]["detail"].lower()
+
+
+def test_demo_submits_say_they_went_to_the_invented_kaggle(tmp_path, capsys):
+    assert main(["--dir", str(tmp_path), "init", "--demo", "--no-agents"]) == 0
+    capsys.readouterr()
+    argv = ["--dir", str(tmp_path), "submit", "-k", "alice/demo-notebook", "-v", "1", "-m", "t", "--yes"]
+    assert main(argv) == 0
+    assert capsys.readouterr().out.startswith("DEMO folder:")

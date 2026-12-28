@@ -64,3 +64,11 @@ def no_real_scheduler(monkeypatch):
     from compkeeper import service
 
     monkeypatch.setattr(service, "_run", lambda cmd: subprocess.CompletedProcess(cmd, 1, "", "not installed"))
+
+
+@pytest.fixture(autouse=True)
+def no_real_ck_on_path(monkeypatch):
+    """ck doctor runs `ck --version`; tests stub it so they don't depend on what's installed."""
+    from compkeeper import doctor
+
+    monkeypatch.setattr(doctor, "_path_ck", lambda found: doctor._item("ck on PATH", "ok", found))
