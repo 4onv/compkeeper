@@ -178,6 +178,19 @@ def usable_slots(limit: int, used: int, remaining_now: int, reserve: int, own_ca
     return max(0, n), bound
 
 
+ALERT_KIND = "alert"  # events of this kind are the monitor's feed; their id is the `since` cursor
+
+
+def record_alert(ctx: Context, type_: str, key: str, text: str, data: dict | None = None) -> dict | None:
+    """Log one alert, once per key (two runs or two machines never report the same thing twice).
+    Returns the alert, or None if it was already logged."""
+    alert = {"type": type_, "text": text, **(data or {})}
+    if not ctx.store.add_event(iso(ctx.now()), ALERT_KIND, ctx.cfg.competition, alert, f"{type_}:{key}"):
+        return None
+    row = ctx.store.db.execute("SELECT id, ts_utc FROM events ORDER BY id DESC LIMIT 1").fetchone()
+    return {"id": row["id"], "time_utc": row["ts_utc"], **alert}
+
+
 def slots_view(lim, reserve: int, now, own_cap=None) -> dict:
     """Today's slots from Kaggle's live numbers, after the reserve and your own cap."""
     reset = next_reset(now)

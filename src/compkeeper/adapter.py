@@ -134,6 +134,40 @@ class NotebookRun:
     output_files: list[str] = field(default_factory=list)
 
 
+@dataclass
+class KernelInfo:
+    """One of your notebooks, as Kaggle lists it."""
+
+    ref: str  # owner/slug
+    title: str
+    version: int  # the newest version number (0 if Kaggle didn't say)
+    last_run: datetime | None
+    accelerator: str  # gpu | tpu | cpu
+    private: bool = True
+
+
+@dataclass
+class OutputFile:
+    name: str  # path inside /kaggle/working
+    url: str
+
+
+@dataclass
+class KernelOutput:
+    log: str  # Kaggle's raw log (JSON lines); empty while a version is queued or running
+    files: list[OutputFile] = field(default_factory=list)
+
+
+def accelerator_of(machine_shape: str | None, gpu: bool = False, tpu: bool = False) -> str:
+    """gpu, tpu or cpu from a notebook's settings (machine_shape such as NvidiaTeslaT4 or TpuV5E8 wins)."""
+    shape = (machine_shape or "").lower()
+    if shape.startswith("tpu") or (not shape and tpu):
+        return "tpu"
+    if shape.startswith(("nvidia", "gpu")) or (not shape and gpu):
+        return "gpu"
+    return "cpu"
+
+
 class Adapter(Protocol):
     def comp_info(self, slug: str) -> CompInfo: ...
     def notebook_run(self, kernel: str, version: int) -> NotebookRun | None: ...
@@ -147,6 +181,11 @@ class Adapter(Protocol):
     def sample(self, slug: str, name: str) -> Sample | None: ...
     def submit_file(self, slug: str, path: str, message: str) -> int | None: ...
     def submit_code(self, slug: str, kernel: str, version: int, file_name: str, message: str) -> int | None: ...
+    def kernel_status(self, ref: str, version: int) -> NotebookRun: ...
+    def kernel_info(self, ref: str) -> KernelInfo | None: ...
+    def my_kernels(self, limit: int = 20) -> list[KernelInfo]: ...
+    def kernel_output(self, ref: str, version: int) -> KernelOutput: ...
+    def download(self, url: str, dest: Path, max_bytes: int) -> int: ...
 
 
 def _score(text) -> float | None:
@@ -382,6 +421,81 @@ class KaggleAdapter:
                 break
         return run
 
+    def kernel_status(self, ref: str, version: int) -> NotebookRun:
+        """Queued, running, complete, error, cancelled, or missing, for version N of owner/slug. Read-only."""
+        from kagglesdk.kernels.types.kernels_api_service import ApiGetKernelSessionStatusRequest
+
+        owner, slug = ref.split("/", 1)
+        req = ApiGetKernelSessionStatusRequest()
+        req.user_name, req.kernel_slug, req.version_label = owner, slug, f"v{version}"
+        try:
+            st = self._sdk(lambda k: k.kernels.kernels_api_client.get_kernel_session_status(req))
+        except ApiError as e:
+            if e.status == 404:
+                return NotebookRun("missing")
+            raise
+        name = getattr(st.status, "name", str(st.status)).lower()
+        status = {"cancel_requested": "cancelled", "cancel_acknowledged": "cancelled", "new_script": "queued"}.get(
+            name, name
+        )
+        return NotebookRun(status, st.failure_message or "")
+
+    def _kernel_info(self, m) -> KernelInfo:
+        return KernelInfo(
+            ref=m.ref or "",
+            title=m.title or "",
+            version=int(m.current_version_number or 0),
+            last_run=as_utc(m.last_run_time) if m.last_run_time else None,
+            accelerator=accelerator_of(m.machine_shape, bool(m.enable_gpu), bool(m.enable_tpu)),
+            private=bool(m.is_private),
+        )
+
+    def kernel_info(self, ref: str) -> KernelInfo | None:
+        """The notebook's settings and newest version number. None if Kaggle has no such notebook. Read-only."""
+        from kagglesdk.kernels.types.kernels_api_service import ApiGetKernelRequest
+
+        owner, slug = ref.split("/", 1)
+        req = ApiGetKernelRequest()
+        req.user_name, req.kernel_slug = owner, slug
+        try:
+            resp = self._sdk(lambda k: k.kernels.kernels_api_client.get_kernel(req))
+        except ApiError as e:
+            if e.status == 404:
+                return None
+            raise
+        info = self._kernel_info(resp.metadata)
+        info.ref = info.ref or ref
+        return info
+
+    def my_kernels(self, limit: int = 20) -> list[KernelInfo]:
+        """Your notebooks, the most recently run first (one page). Read-only."""
+        api = self._client()
+        raw = self._call(api.kernels_list, page_size=limit, mine=True, sort_by="dateRun") or []
+        return [self._kernel_info(m) for m in raw if m is not None and m.ref]
+
+    def kernel_output(self, ref: str, version: int, max_pages: int = 20) -> KernelOutput:
+        """Version N's log and output file list (names and download links). Read-only."""
+        from kagglesdk.kernels.types.kernels_api_service import ApiListKernelSessionOutputRequest
+
+        owner, slug = ref.split("/", 1)
+        out, token = KernelOutput(""), ""
+        for page in range(max_pages):
+            req = ApiListKernelSessionOutputRequest()
+            req.user_name, req.kernel_slug, req.version_label, req.page_token = owner, slug, f"v{version}", token
+            resp = self._sdk(lambda k, req=req: k.kernels.kernels_api_client.list_kernel_session_output(req))
+            if page == 0:
+                out.log = resp.log or ""
+            out.files += [OutputFile(f.file_name, f.url) for f in (resp.files or []) if f is not None and f.file_name]
+            token = resp.next_page_token
+            if not token:
+                break
+        return out
+
+    def download(self, url: str, dest: Path, max_bytes: int) -> int:
+        """Save one output file from the link Kaggle gave. Stops (and removes the part) past max_bytes.
+        Returns the bytes written, or -1 when the file was bigger than max_bytes."""
+        return _download(url, dest, max_bytes)
+
     def selected(self, slug: str) -> list[int]:
         """The submissions currently chosen for the final score (read-only; Kaggle has no API to choose them)."""
         from kagglesdk.competitions.types.competition_enums import SubmissionGroup
@@ -568,6 +682,41 @@ def post_webhook(url: str, text: str, timeout: float = 10.0) -> bool:
         return False
 
 
+def _download(url: str, dest: Path, max_bytes: int, timeout: float = 120.0) -> int:
+    """Stream one notebook output file from the https link Kaggle's output listing gave. The second (and last)
+    network call outside the kaggle package. Never sends credentials: the link itself is the permission."""
+    import urllib.request
+
+    if not url.startswith("https://"):
+        raise ApiError("Kaggle gave an output link that isn't https, so ck skipped it.", "Fetch it on Kaggle's page.")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    written = 0
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "compkeeper"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp, open(part, "wb") as f:
+            size = resp.headers.get("Content-Length")
+            if size and size.isdigit() and int(size) > max_bytes:
+                written = -1
+            while written >= 0:
+                block = resp.read(1 << 16)
+                if not block:
+                    break
+                written += len(block)
+                if written > max_bytes:
+                    written = -1
+                    break
+                f.write(block)
+    except OSError as e:
+        part.unlink(missing_ok=True)
+        raise ApiError(f"Could not download {dest.name}: {str(e)[:120]}", "Try again later: ck kernels fetch") from e
+    if written < 0:
+        part.unlink(missing_ok=True)
+        return -1
+    part.replace(dest)
+    return written
+
+
 def _http_status(e: Exception) -> int | None:
     resp = getattr(e, "response", None)
     return getattr(resp, "status_code", None) if resp is not None else None
@@ -663,6 +812,11 @@ class FakeAdapter:
         self.limits_value: Limits | None = None  # None: worked out from the seeded submissions
         self.selected_refs: list[int] = []  # the final picks chosen on Kaggle's website
         self.notebooks: dict[tuple[str, int], NotebookRun] = {}  # (kernel, version) -> run; others: can't check
+        # notebook runs: (ref, version) -> FakeRun. Tests move a run along with .status, like Kaggle would.
+        self.runs: dict[tuple[str, int], FakeRun] = {}
+        self.mine: list[KernelInfo] = []  # what my_kernels lists
+        self.calls: list[str] = []  # every read and write by name, so tests can count Kaggle calls
+        self.downloaded: list[str] = []
 
     @classmethod
     def from_fixture(cls, path) -> FakeAdapter:
@@ -715,6 +869,7 @@ class FakeAdapter:
         )
 
     def comp_info(self, slug: str) -> CompInfo:
+        self.calls.append("comp_info")
         return CompInfo(
             slug,
             self.title,
@@ -744,6 +899,7 @@ class FakeAdapter:
         return sum(1 for s in self._subs if utc_day(s.date) == today)
 
     def limits(self, slug: str) -> Limits:
+        self.calls.append("limits")
         if self.limits_value is not None:
             return self.limits_value
         used = self._used_today()
@@ -756,12 +912,15 @@ class FakeAdapter:
         return self.notebooks.get((kernel, version))
 
     def submissions(self, slug: str, all_pages: bool = False) -> list[Submission]:
+        self.calls.append("submissions")
         return sorted(self._subs, key=lambda s: s.date, reverse=True)
 
     def leaderboard(self, slug: str, depth: int) -> list[LbRow]:
+        self.calls.append("leaderboard")
         return rank_rows(self.lb)[:depth]
 
     def quota(self) -> Quota | None:
+        self.calls.append("quota")
         return self.quota_value
 
     def sample(self, slug: str, name: str) -> Sample | None:
@@ -798,3 +957,57 @@ class FakeAdapter:
 
     def submit_code(self, slug: str, kernel: str, version: int, file_name: str, message: str) -> int | None:
         return self._accept("code", message, {"kernel": kernel, "version": version, "file": file_name})
+
+    # -- notebook runs ---------------------------------------------------------
+    def add_run(self, ref: str, version: int, status: str = "queued", accelerator: str = "gpu", **kw) -> FakeRun:
+        run = FakeRun(status, accelerator=accelerator, **kw)
+        self.runs[(ref, version)] = run
+        return run
+
+    def kernel_status(self, ref: str, version: int) -> NotebookRun:
+        self.calls.append("kernel_status")
+        run = self.runs.get((ref, version))
+        return NotebookRun(run.status, run.failure) if run else NotebookRun("missing")
+
+    def kernel_info(self, ref: str) -> KernelInfo | None:
+        self.calls.append("kernel_info")
+        versions = [v for (r, v) in self.runs if r == ref]
+        if not versions:
+            return None
+        newest = max(versions)
+        return KernelInfo(ref, ref.split("/")[1], newest, self.now(), self.runs[(ref, newest)].accelerator)
+
+    def my_kernels(self, limit: int = 20) -> list[KernelInfo]:
+        self.calls.append("my_kernels")
+        return list(self.mine)[:limit]
+
+    def kernel_output(self, ref: str, version: int) -> KernelOutput:
+        self.calls.append("kernel_output")
+        run = self.runs.get((ref, version))
+        if run is None or run.status in ("queued", "running"):
+            return KernelOutput("")
+        files = [OutputFile(name, f"https://fake.kaggle/{ref}/v{version}/{name}") for name in run.files]
+        return KernelOutput(run.log, files)
+
+    def download(self, url: str, dest: Path, max_bytes: int) -> int:
+        self.calls.append("download")
+        self.downloaded.append(url)
+        ref_v, name = url.removeprefix("https://fake.kaggle/").rsplit("/", 1)
+        ref, v = ref_v.rsplit("/v", 1)
+        data = self.runs[(ref, int(v))].files[name]
+        if len(data) > max_bytes:
+            return -1
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+        return len(data)
+
+
+@dataclass
+class FakeRun:
+    """A notebook version in the fake Kaggle: queued -> running -> complete / error, with a log and outputs."""
+
+    status: str = "queued"
+    failure: str = ""
+    log: str = ""
+    files: dict = field(default_factory=dict)  # name -> bytes
+    accelerator: str = "gpu"

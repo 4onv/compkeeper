@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from . import SCHEMA, __version__, core, notify, render
+from . import kernels as kernels_mod
 from .adapter import KaggleAdapter, post_webhook
 from .config import Config, load, write_default
 from .errors import EXIT_OK, CkError, UsageError
@@ -98,6 +99,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("init", "Create ck.toml and the local history for a competition")
     sp.add_argument("competition", help="the competition name from its URL, e.g. titanic")
     sp.add_argument("--force", action="store_true", help="overwrite an existing ck.toml")
+    sp = add("kernels", "Your notebook runs: status, queue time; logs and outputs fetched when they end")
+    sp.add_argument("action", nargs="?", default="list", choices=["list", "track", "untrack", "fetch", "history"])
+    sp.add_argument("ref", nargs="?", help="owner/notebook, optionally /vN (track, untrack, fetch, history)")
+    sp.add_argument("--no-check", action="store_true", help="list: show what ck saved, without asking Kaggle")
     add("quota", "GPU and TPU hours left this week, what running sessions hold, your reserve, and the reset")
     add("config", "Every setting, its value and where it came from (ck.toml, user.toml or default)")
     add("demo", "Try compkeeper on invented sample data (no Kaggle account needed)")
@@ -170,6 +175,11 @@ COMMANDS = {
     "export": (lambda ctx, a: core.export(ctx, a.format, str(Path(a.out))), render.export),
     "config": (lambda ctx, a: core.config_show(ctx), render.config),
     "quota": (lambda ctx, a: core.quota(ctx), render.quota),
+    "kernels": (lambda ctx, a: kernels_mod.listing(ctx, not a.no_check), render.kernels),
+    "kernels track": (lambda ctx, a: kernels_mod.track(ctx, a.ref), render.kernels_track),
+    "kernels untrack": (lambda ctx, a: kernels_mod.untrack(ctx, a.ref), render.kernels_untrack),
+    "kernels fetch": (lambda ctx, a: kernels_mod.fetch(ctx, a.ref), render.kernels_fetch),
+    "kernels history": (lambda ctx, a: kernels_mod.history(ctx, a.ref), render.kernels_history),
 }
 
 
@@ -189,6 +199,12 @@ def run(args, adapter=None) -> int:
         return _init(args, adapter)
 
     name = f"lb {args.action}" if cmd == "lb" else cmd
+    if cmd == "kernels" and args.action != "list":
+        if not args.ref:
+            raise UsageError(
+                f"ck kernels {args.action} needs a notebook.", f"Example: ck kernels {args.action} alice/my-notebook"
+            )
+        name = f"kernels {args.action}"
     call, show = COMMANDS[name]
     ctx = make_context(Path(args.dir), adapter, _flags(args))
     try:

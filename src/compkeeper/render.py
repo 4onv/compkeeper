@@ -395,3 +395,75 @@ def quota(d: dict, tz: str) -> str:
             + f", in {countdown(d['seconds_to_refresh'])}"
         )
     return "\n".join(lines)
+
+
+def _kernel_time(k: dict) -> str:
+    if k["queued_for_s"] is not None:
+        return f"queued about {human_delta(k['queued_for_s'])}"
+    if k["running_for_s"] is not None:
+        return f"running about {human_delta(k['running_for_s'])}"
+    if k["runtime_s"]:
+        return f"ran {human_delta(k['runtime_s'])}"
+    return "-"
+
+
+def _kernel_line(k: dict) -> str:
+    extra = []
+    if k["errors"]:
+        extra.append(f"{k['errors']} error line(s)")
+    if k["secrets"]:
+        extra.append(f"{k['secrets']} secret(s) masked")
+    tail = f"  [{', '.join(extra)}]" if extra else ""
+    name = f"{k['ref']} v{k['version']}"
+    return (
+        f"{name:<44}{k['status']:<10}{(k['accelerator'] or '-'):<5}{_kernel_time(k):<24}{k['fetched_dir'] or '-'}{tail}"
+    )
+
+
+def kernels(d: dict, tz: str) -> str:
+    """`ck kernels`."""
+    lines = [show_alert(a, tz) for a in d["alerts"]]
+    if d["discovered"]:
+        lines.append("Found recent runs of yours: " + ", ".join(d["discovered"]))
+    if not d["kernels"]:
+        lines.append("No notebooks tracked yet. Track one with: ck kernels track owner/notebook")
+        return "\n".join(lines)
+    lines.append(f"{'notebook':<44}{'status':<10}{'acc':<5}{'time':<24}fetched")
+    lines += [_kernel_line(k) for k in d["kernels"]]
+    if d["total"] > len(d["kernels"]):
+        lines.append(f"({len(d['kernels'])} of {d['total']} shown)")
+    lines.append(d["note"])
+    return "\n".join(lines)
+
+
+def kernels_track(d: dict, tz: str) -> str:
+    return d["note"] or f"Tracking {d['ref']} v{d['version']}. ck kernels shows it; ck watch tells you when it ends."
+
+
+def kernels_untrack(d: dict, tz: str) -> str:
+    return (
+        f"Stopped tracking {d['ref']} ({d['untracked']} version(s)). Its history stays: ck kernels history {d['ref']}"
+    )
+
+
+def kernels_fetch(d: dict, tz: str) -> str:
+    k = d["kernel"]
+    lines = [show_alert(a, tz) for a in d["alerts"]]
+    lines.append(f"Fetched {k['ref']} v{k['version']} ({k['status']}) into {k['fetched_dir']}")
+    if k["errors"]:
+        lines.append(f"{k['errors']} error line(s) in the log; see log.txt there.")
+    return "\n".join(lines)
+
+
+def kernels_history(d: dict, tz: str) -> str:
+    if not d["versions"]:
+        return f"ck hasn't seen any version of {d['ref']} yet. Track it with: ck kernels track {d['ref']}"
+    lines = [f"{d['ref']}: {len(d['versions'])} version(s) ck has seen (Kaggle keeps no list)"]
+    for k in d["versions"]:
+        ended = show(parse_iso(k["ended_utc"]), tz) if k["ended_utc"] else "-"
+        lines.append(f"  v{k['version']:<5}{k['status']:<10}{_kernel_time(k):<24}ended {ended}")
+    return "\n".join(lines)
+
+
+def show_alert(a: dict, tz: str) -> str:
+    return f"{show(parse_iso(a['time_utc']), tz)}  {a['text']}"
