@@ -163,61 +163,139 @@ def profile(ctx: Context, refresh: bool = False) -> dict:
     }
 
 
-def status(ctx: Context) -> dict:
-    now = ctx.now()
-    lim = ctx.adapter.limits(ctx.cfg.competition)
-    subs = ctx.adapter.submissions(ctx.cfg.competition)
-    quota = ctx.adapter.quota()
+# ---------------------------------------------------------------------------
+# one state: status, recap, watch and the MCP monitor all read it, so their numbers can't disagree
+# ---------------------------------------------------------------------------
+def slots_view(lim, reserve: int, now) -> dict:
+    """Today's slots from Kaggle's live numbers, after the reserve."""
     reset = next_reset(now)
-    usable = max(0, min(lim.limit - lim.used_today - ctx.cfg.reserve, lim.remaining_now))
-    quota_dict = None
-    if quota is not None:
-        minute = iso(now)[:16]
-        with ctx.store.db:
-            ctx.store.db.execute(
-                "INSERT OR IGNORE INTO quota_snapshot (taken_utc, taken_minute, gpu_used_h, gpu_total_h,"
-                " tpu_used_h, tpu_total_h, refresh_utc) VALUES (?,?,?,?,?,?,?)",
-                (
-                    iso(now),
-                    minute,
-                    quota.gpu_used_h,
-                    quota.gpu_total_h,
-                    quota.tpu_used_h,
-                    quota.tpu_total_h,
-                    iso(quota.refresh) if quota.refresh else None,
-                ),
-            )
-        quota_dict = {
-            "gpu_used_hours": round(quota.gpu_used_h, 2),
-            "gpu_total_hours": round(quota.gpu_total_h, 2),
-            "gpu_left_hours": round(max(0.0, quota.gpu_total_h - quota.gpu_used_h), 2),
-            "tpu_used_hours": round(quota.tpu_used_h, 2),
-            "tpu_total_hours": round(quota.tpu_total_h, 2),
-            "tpu_left_hours": round(max(0.0, quota.tpu_total_h - quota.tpu_used_h), 2),
-            "refresh_utc": iso(quota.refresh) if quota.refresh else None,
-        }
+    return {
+        "used_today": lim.used_today,
+        "daily_limit": lim.limit,
+        "reserve": reserve,
+        "usable_now": max(0, min(lim.limit - lim.used_today - reserve, lim.remaining_now)),
+        "remaining_now": lim.remaining_now,
+        "total": lim.total,
+        "lifetime_cap_reached": lim.limited_by_total,
+        "reset_utc": iso(reset),
+        "seconds_to_reset": int((reset - now).total_seconds()),
+    }
+
+
+def deadlines_view(info: CompInfo, now) -> list[dict]:
+    """The deadlines still ahead, soonest first."""
+    out = []
+    for label, when in (
+        ("Entry", info.entry_deadline),
+        ("Team merger", info.merger_deadline),
+        ("Final", info.deadline),
+    ):
+        if when and when > now:
+            out.append({"name": label, "utc": iso(when), "seconds_left": int((when - now).total_seconds())})
+    return sorted(out, key=lambda d: d["seconds_left"])
+
+
+def save_quota(ctx: Context, quota) -> None:
+    """Keep one quota snapshot per minute in the history."""
+    now = ctx.now()
+    with ctx.store.db:
+        ctx.store.db.execute(
+            "INSERT OR IGNORE INTO quota_snapshot (taken_utc, taken_minute, gpu_used_h, gpu_total_h,"
+            " tpu_used_h, tpu_total_h, refresh_utc, gpu_reserved_h, tpu_reserved_h) VALUES (?,?,?,?,?,?,?,?,?)",
+            (
+                iso(now),
+                iso(now)[:16],
+                quota.gpu_used_h,
+                quota.gpu_total_h,
+                quota.tpu_used_h,
+                quota.tpu_total_h,
+                iso(quota.refresh) if quota.refresh else None,
+                quota.gpu_reserved_h,
+                quota.tpu_reserved_h,
+            ),
+        )
+
+
+def quota_view(quota) -> dict | None:
+    """GPU/TPU hours as numbers. "left" already takes off the hours running or queued sessions hold."""
+    if quota is None:
+        return None
+
+    def left(total, used, reserved):
+        return round(max(0.0, total - used - reserved), 2)
+
+    return {
+        "gpu_used_hours": round(quota.gpu_used_h, 2),
+        "gpu_reserved_hours": round(quota.gpu_reserved_h, 2),
+        "gpu_total_hours": round(quota.gpu_total_h, 2),
+        "gpu_left_hours": left(quota.gpu_total_h, quota.gpu_used_h, quota.gpu_reserved_h),
+        "tpu_used_hours": round(quota.tpu_used_h, 2),
+        "tpu_reserved_hours": round(quota.tpu_reserved_h, 2),
+        "tpu_total_hours": round(quota.tpu_total_h, 2),
+        "tpu_left_hours": left(quota.tpu_total_h, quota.tpu_used_h, quota.tpu_reserved_h),
+        "refresh_utc": iso(quota.refresh) if quota.refresh else None,
+    }
+
+
+def build_state(ctx: Context, info: CompInfo, lim, items: list[Submission], quota) -> dict:
+    """The one picture of where things stand. Pure: everything it needs is passed in or in the local store."""
+    now = ctx.now()
+    ended = bool(info.deadline and info.deadline < now)
     last = ctx.store.db.execute(
         "SELECT taken_utc FROM lb_snapshot WHERE competition=? ORDER BY id DESC LIMIT 1", (ctx.cfg.competition,)
     ).fetchone()
-    info = ctx.info()
-    ended = bool(info.deadline and info.deadline < now)
     return {
         "competition": ctx.cfg.competition,
+        "checked_utc": iso(now),
         "phase": "closed" if info.submissions_disabled else ("late" if ended else "open"),
         "final_deadline_utc": iso(info.deadline) if info.deadline else None,
-        "total_submissions": lim.total,
-        "lifetime_cap_reached": lim.limited_by_total,
-        "used_today": lim.used_today,
-        "daily_limit": lim.limit,
-        "reserve": ctx.cfg.reserve,
-        "slots_usable_now": usable,
-        "reset_utc": iso(reset),
-        "seconds_to_reset": int((reset - now).total_seconds()),
-        "pending_scores": sum(1 for s in subs if outcome(s) == "pending"),
-        "quota": quota_dict,
+        "slots": slots_view(lim, ctx.cfg.reserve, now),
+        "pending_submissions": [_sub_dict(s) for s in items if outcome(s) == "pending"],
+        "quota": quota_view(quota),
+        "deadlines": deadlines_view(info, now),
         "last_lb_snapshot_utc": last["taken_utc"] if last else None,
-        "last_lb_snapshot_age_seconds": int((now - _parse(last["taken_utc"])).total_seconds()) if last else None,
         "allow_submit": ctx.cfg.allow_submit,
+    }
+
+
+def live_state(ctx: Context, all_subs: bool = False, with_quota: bool = True) -> tuple[dict, list[Submission]]:
+    """Read Kaggle (competition, limits, submissions, quota), build the state and cache it for the monitor."""
+    info = ctx.info()
+    lim = ctx.adapter.limits(ctx.cfg.competition)
+    items = ctx.adapter.submissions(ctx.cfg.competition, all_pages=all_subs)
+    quota = ctx.adapter.quota() if with_quota else None
+    if quota is not None:
+        save_quota(ctx, quota)
+    st = build_state(ctx, info, lim, items, quota)
+    if quota is None and with_quota is False:  # keep the last quota we saw instead of forgetting it
+        st["quota"] = (ctx.store.get_state("state") or {}).get("quota")
+    ctx.store.put_state("state", st, st["checked_utc"])
+    return st, items
+
+
+def status(ctx: Context) -> dict:
+    """`ck status`: one live look at slots, pending scores and quota."""
+    now = ctx.now()
+    st, _ = live_state(ctx)
+    sl = st["slots"]
+    last = st["last_lb_snapshot_utc"]
+    return {
+        "competition": st["competition"],
+        "phase": st["phase"],
+        "final_deadline_utc": st["final_deadline_utc"],
+        "total_submissions": sl["total"],
+        "lifetime_cap_reached": sl["lifetime_cap_reached"],
+        "used_today": sl["used_today"],
+        "daily_limit": sl["daily_limit"],
+        "reserve": sl["reserve"],
+        "slots_usable_now": sl["usable_now"],
+        "reset_utc": sl["reset_utc"],
+        "seconds_to_reset": sl["seconds_to_reset"],
+        "pending_scores": len(st["pending_submissions"]),
+        "quota": st["quota"],
+        "last_lb_snapshot_utc": last,
+        "last_lb_snapshot_age_seconds": int((now - _parse(last)).total_seconds()) if last else None,
+        "allow_submit": st["allow_submit"],
     }
 
 
@@ -471,8 +549,8 @@ def recap(ctx: Context, snap: bool = True) -> dict:
     since = parse_iso(last["ts_utc"]) if last else now - timedelta(days=1)
     was_pending = set(last.get("pending_refs", [])) if last else set()
 
-    lim = ctx.adapter.limits(ctx.cfg.competition)
-    items = ctx.adapter.submissions(ctx.cfg.competition, all_pages=True)
+    st, items = live_state(ctx, all_subs=True, with_quota=False)
+    sl = st["slots"]
     _record_scores(ctx, items)
     new = [
         s
@@ -493,21 +571,13 @@ def recap(ctx: Context, snap: bool = True) -> dict:
         change = rank_then["your_rank"] - rank_now["your_rank"]  # positive = you moved up
 
     info = ctx.info()  # deadlines read fresh: hosts do move them
-    deadlines = []
-    for label, when in (
-        ("Entry", info.entry_deadline),
-        ("Team merger", info.merger_deadline),
-        ("Final", info.deadline),
-    ):
-        if when and when > now:
-            deadlines.append({"name": label, "utc": iso(when), "seconds_left": int((when - now).total_seconds())})
+    deadlines = st["deadlines"]
     if info.deadline and info.deadline <= now:
         notes.append(
             "The competition has ended."
             + (" Late submissions are still scored, but not ranked." if prof.late_submissions else "")
         )
 
-    reset = next_reset(now)
     pending = [s for s in items if outcome(s) == "pending"]
     ctx.store.add_event(iso(now), "recap", ctx.cfg.competition, {"pending_refs": [s.ref for s in pending]})
     return {
@@ -515,11 +585,11 @@ def recap(ctx: Context, snap: bool = True) -> dict:
         "taken_utc": iso(now),
         "since_utc": iso(since),
         "first_recap": last is None,
-        "used_today": lim.used_today,
-        "daily_limit": lim.limit,
-        "reserve": ctx.cfg.reserve,
-        "slots_usable_now": max(0, min(lim.limit - lim.used_today - ctx.cfg.reserve, lim.remaining_now)),
-        "seconds_to_reset": int((reset - now).total_seconds()),
+        "used_today": sl["used_today"],
+        "daily_limit": sl["daily_limit"],
+        "reserve": sl["reserve"],
+        "slots_usable_now": sl["usable_now"],
+        "seconds_to_reset": sl["seconds_to_reset"],
         "pending": len(pending),
         "new_results": [_sub_dict(s) for s in new],
         "kind": prof.kind,

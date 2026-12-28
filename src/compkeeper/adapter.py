@@ -116,6 +116,11 @@ class Quota:
     tpu_used_h: float
     tpu_total_h: float
     refresh: datetime | None
+    gpu_reserved_h: float = 0.0  # hours held by running or queued sessions (charged when they end)
+    tpu_reserved_h: float = 0.0
+    gpu_min_h: float = 0.0  # Kaggle's guaranteed weekly minimum (the total floats above it)
+    tpu_min_h: float = 0.0
+    pay_to_scale: bool = False
 
 
 @dataclass
@@ -432,7 +437,12 @@ class KaggleAdapter:
             hours(gpu.total_time_allowed) if gpu else 0.0,
             hours(tpu.time_used) if tpu else 0.0,
             hours(tpu.total_time_allowed) if tpu else 0.0,
-            as_utc(q.quota_refresh_time) if q.quota_refresh_time else None,
+            as_utc(q.quota_refresh_time) if q.quota_refresh_time else None,  # naive UTC from the SDK: tag it
+            hours(gpu.time_reserved) if gpu else 0.0,
+            hours(tpu.time_reserved) if tpu else 0.0,
+            hours(gpu.minimum_time_allowed) if gpu else 0.0,
+            hours(tpu.minimum_time_allowed) if tpu else 0.0,
+            bool((gpu and gpu.is_pay_to_scale_enabled) or (tpu and tpu.is_pay_to_scale_enabled)),
         )
 
     def data_files(self, slug: str, max_pages: int = 10) -> list[str]:

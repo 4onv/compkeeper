@@ -79,7 +79,37 @@ def _m3(db: sqlite3.Connection) -> None:
     )
 
 
-MIGRATIONS = [_m1, _m2, _m3]  # index + 1 == schema version. Never edit one that has shipped; append a new one.
+def _m4(db: sqlite3.Connection) -> None:
+    # 0.3.0, the monitor: notebook runs ck tracks (one row per notebook version, so it doubles as the local version
+    # history Kaggle doesn't keep), the cached monitor state, and reserved quota hours.
+    db.executescript(
+        """
+        CREATE TABLE kernels (
+            ref TEXT NOT NULL,              -- owner/slug
+            version INTEGER NOT NULL,
+            how TEXT NOT NULL,              -- track (by hand) | discover (found in your recent notebooks)
+            tracked INTEGER NOT NULL DEFAULT 1,
+            accelerator TEXT,
+            first_seen_utc TEXT NOT NULL,
+            queued_since_utc TEXT,          -- times are what ck saw at its checks: "about", never exact
+            running_since_utc TEXT,
+            ended_utc TEXT,
+            status TEXT NOT NULL,           -- unknown | queued | running | complete | error | cancelled | missing
+            failure TEXT,
+            runtime_s REAL,
+            fetched_dir TEXT,
+            scan TEXT,                      -- JSON: errors, secrets (masked), notes
+            updated_utc TEXT NOT NULL,
+            PRIMARY KEY (ref, version)
+        );
+        CREATE TABLE monitor_state (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_utc TEXT NOT NULL);
+        ALTER TABLE quota_snapshot ADD COLUMN gpu_reserved_h REAL;
+        ALTER TABLE quota_snapshot ADD COLUMN tpu_reserved_h REAL;
+        """
+    )
+
+
+MIGRATIONS = [_m1, _m2, _m3, _m4]  # index + 1 == schema version. Never edit one that has shipped; append a new one.
 
 
 class Store:
@@ -138,6 +168,30 @@ class Store:
         sql = "SELECT * FROM events" + (" WHERE kind=?" if kind else "") + " ORDER BY id"
         rows = self.db.execute(sql, (kind,) if kind else ()).fetchall()
         return [{**dict(r), "data": json.loads(r["data"])} for r in rows]
+
+    def events_after(self, cursor: int, kinds: tuple[str, ...], competition: str, limit: int) -> list[dict]:
+        """Events newer than `cursor` (an event id), oldest first, at most `limit`."""
+        marks = ",".join("?" * len(kinds))
+        rows = self.db.execute(
+            f"SELECT * FROM events WHERE id > ? AND competition = ? AND kind IN ({marks}) ORDER BY id LIMIT ?",
+            (cursor, competition, *kinds, limit),
+        ).fetchall()
+        return [{**dict(r), "data": json.loads(r["data"])} for r in rows]
+
+    def last_event_id(self) -> int:
+        return self.db.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
+
+    # -- cached monitor state ------------------------------------------------
+    def get_state(self, key: str) -> dict | None:
+        row = self.db.execute("SELECT value FROM monitor_state WHERE key=?", (key,)).fetchone()
+        return json.loads(row["value"]) if row else None
+
+    def put_state(self, key: str, value, now: str) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO monitor_state (key, value, updated_utc) VALUES (?,?,?)",
+                (key, json.dumps(value, sort_keys=True), now),
+            )
 
     # -- competition profile facts -----------------------------------------
     def get_facts(self, competition: str) -> dict | None:

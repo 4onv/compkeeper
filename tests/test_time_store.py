@@ -71,3 +71,39 @@ def test_utc_helpers_do_not_break_on_timezone_names():
     t = datetime(2026, 3, 10, 12, 0, tzinfo=UTC)
     assert show(t, "Not/AZone").endswith("UTC")
     assert (t + timedelta(hours=1)).hour == 13
+
+
+def test_status_and_recap_read_one_state_so_their_numbers_agree(env):
+    from compkeeper.adapter import Quota
+
+    env.fake.quota_value = Quota(10, 30, 0, 20, env.clock["t"], gpu_reserved_h=2)
+    env.fake.seed_submission(env.clock["t"], "a")
+    env.fake.seed_submission(env.clock["t"], "b", status="pending", score=None)
+    s = core.status(env.ctx)
+    cached = env.ctx.store.get_state("state")
+    assert cached["slots"]["usable_now"] == s["slots_usable_now"] == 3
+    assert s["quota"]["gpu_left_hours"] == 18  # 30 total - 10 used - 2 held by a running session
+    r = core.recap(env.ctx, snap=False)
+    assert (r["used_today"], r["slots_usable_now"], r["pending"]) == (s["used_today"], 3, s["pending_scores"])
+    assert env.ctx.store.get_state("state")["quota"] == s["quota"]  # recap skips the quota call and keeps the last one
+
+
+def test_migration_4_upgrades_a_0_2_database(tmp_path):
+    import sqlite3
+
+    from compkeeper.store import MIGRATIONS
+
+    path = tmp_path / "state.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE schema_version (version INTEGER NOT NULL, applied_utc TEXT NOT NULL)")
+    for n, m in enumerate(MIGRATIONS[:3], 1):
+        m(db)
+        db.execute("INSERT INTO schema_version VALUES (?, 'x')", (n,))
+    db.execute("INSERT INTO quota_snapshot (taken_utc, taken_minute) VALUES ('t', 'm')")
+    db.commit()
+    db.close()
+    s = Store(path)
+    assert s.version() == 4
+    assert s.db.execute("SELECT gpu_reserved_h FROM quota_snapshot").fetchone()[0] is None
+    s.put_state("k", {"a": 1}, "now")
+    assert s.get_state("k") == {"a": 1}
