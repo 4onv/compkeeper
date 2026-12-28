@@ -319,9 +319,8 @@ def _init_demo(args, root: Path) -> int:
     cfg_path = root / "ck.toml"
     root.mkdir(parents=True, exist_ok=True)
     text = TEMPLATE.format(competition="example-comp", output_file="submission.csv")
-    cfg_path.write_text(
-        "demo = true  # practice project on invented data: nothing reaches Kaggle\n" + text, encoding="utf-8"
-    )
+    text = "demo = true  # practice project on invented data: nothing reaches Kaggle\n" + text
+    cfg_path.write_text(text + "\n[kernels]\ndiscover = true\n", encoding="utf-8")
     build_demo(root).store.close()  # a few days of invented leaderboard history
     extra = agents_note(root, args.yes) if _ask_agents(args) else {}
     out = {"config": str(cfg_path), "demo": True, **extra}

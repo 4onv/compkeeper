@@ -56,7 +56,9 @@ def test_quota_is_read_at_most_every_30_minutes(env):
     assert env.fake.calls.count("quota") == 2
 
 
-def test_notify_list_filters_and_quiet_hours_hold_then_send_one_digest(env):
+def test_notify_list_filters_and_quiet_hours_hold_then_send_one_digest(env, monkeypatch):
+    real = monitor.in_zone
+    monkeypatch.setattr(monitor, "in_zone", lambda dt, tz: real(dt, "UTC"))  # the test clock reads as UTC
     settings(env, watch__notify=["kernel.error"], watch__quiet_hours="11:00-13:00", watch__desktop=True)
     sent = []
     send = {"desktop": lambda text: sent.append(text) or True}
@@ -163,3 +165,32 @@ def test_alerts_logged_by_a_read_still_reach_the_notifier(env):
     monitor.run(env.ctx, once=True, quiet=True, send=send)  # --quiet marks it delivered without sending
     monitor.run(env.ctx, once=True, send=send)
     assert len(sent) == 1
+
+
+def test_a_submit_updates_the_saved_state_right_away(env):
+    """Review S6: allowed_now reported the slots from before a submit for up to 15 minutes."""
+    from compkeeper import core
+
+    assert monitor.view(env.ctx)["slots"]["usable_now"] == 5
+    core.submit(env.ctx, env.csv(), "m", confirm=True)
+    saved = env.ctx.store.get_state("state")
+    assert saved["slots"]["usable_now"] == 4 and saved["stale"]
+    view = monitor.view(env.ctx)
+    assert (
+        view["checked_now"] and view["slots"]["usable_now"] == 4 and not env.ctx.store.get_state("state").get("stale")
+    )
+
+
+def test_quiet_hours_use_the_computers_clock_not_display_tz(env, monkeypatch):
+    """Review S8: with the default display_tz (UTC) a US user's quiet window was shifted by hours."""
+    seen = {}
+    real = monitor.in_zone
+
+    def spy(dt, tz):
+        seen["tz"] = tz
+        return real(dt, "UTC")
+
+    monkeypatch.setattr(monitor, "in_zone", spy)
+    settings(env, watch__quiet_hours="11:00-13:00")
+    monitor.deliver(env.ctx, [])
+    assert seen["tz"] == "local"

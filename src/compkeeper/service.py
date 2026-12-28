@@ -76,6 +76,18 @@ def _check_path(root: Path) -> None:
         )
 
 
+def _check_python() -> None:
+    """uvx runs ck from a throwaway environment in uv's cache; a timer pointing there breaks when it's cleaned."""
+    exe = str(Path(sys.executable)).replace("\\", "/").lower()
+    if any(part in exe for part in ("/uv/cache/", "/uv/archive-v", "/.cache/uv/", "/uv/builds-v")):
+        raise UsageError(
+            "ck is running from uvx's temporary environment, so a timer pointing at it would break later.",
+            "Install it for good (pip install compkeeper, or uv tool install compkeeper), then run ck service "
+            "install from that.",
+            id="service.unsupported",
+        )
+
+
 def command(ctx: Context, platform: str) -> list[str]:
     root = str(ctx.cfg.root.resolve())
     log = str(ctx.cfg.state_dir.resolve() / "service.log")
@@ -241,6 +253,7 @@ def plan(
     platform = platform or sys.platform
     home = home or Path.home()
     _check_path(ctx.cfg.root.resolve())
+    _check_python()
     check_slug(ctx.cfg.competition, "ck.toml")  # it goes into file names and unit descriptions
     name = name_for(ctx)
     cmd = command(ctx, platform)

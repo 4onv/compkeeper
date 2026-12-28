@@ -159,3 +159,30 @@ def test_the_plan_shows_each_file_it_would_write_with_a_hash(env, capsys):
     assert main(["--dir", str(env.root), "service", "install"], adapter=env.fake) == 0
     out = capsys.readouterr().out
     assert "(sha256 " in out and "    | " in out and "watch" in out
+
+
+def test_a_uvx_throwaway_python_is_refused(env, tmp_path, monkeypatch):
+    """Review S7: a timer pointing at uv's cache breaks when the cache is cleaned."""
+    monkeypatch.setattr(service.sys, "executable", "C:/Users/a/AppData/Local/uv/cache/archive-v0/x/Scripts/python.exe")
+    with pytest.raises(UsageError) as e:
+        service.plan(env.ctx, platform="win32", home=tmp_path)
+    assert "uv tool install" in e.value.fix
+
+
+def test_windows_notifications_open_no_console(monkeypatch):
+    """Review S3: under the windowless timer, PowerShell opened a console window for each notification."""
+    from compkeeper import notify
+
+    seen = {}
+
+    class FakePopen:
+        def __init__(self, cmd, **kw):
+            seen.update(cmd=cmd, **kw)
+            self.stdin = type("S", (), {"write": lambda s, t: None, "close": lambda s: None})()
+
+    monkeypatch.setattr(notify.sys, "platform", "win32")
+    monkeypatch.setattr(notify.shutil, "which", lambda exe: "powershell.exe")
+    monkeypatch.setattr(notify.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(notify.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    assert notify.desktop("hi")
+    assert seen["creationflags"] == 0x08000000 and "Hidden" in seen["cmd"]

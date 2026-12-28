@@ -13,7 +13,7 @@ import subprocess
 import sys
 
 _WINDOWS_SCRIPT = (
-    "Add-Type -AssemblyName System.Windows.Forms, System.Drawing; "
+    "$ErrorActionPreference = 'SilentlyContinue'; Add-Type -AssemblyName System.Windows.Forms, System.Drawing; "
     "$t = [Console]::In.ReadToEnd(); "
     "$n = New-Object System.Windows.Forms.NotifyIcon; "
     "$n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; "
@@ -32,8 +32,9 @@ def desktop(text: str) -> bool:
             exe = shutil.which("powershell") or shutil.which("pwsh")
             if not exe:
                 return False
-            p = subprocess.Popen(
-                [exe, "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_SCRIPT],
+            p = subprocess.Popen(  # no console window, even when ck runs windowless from the timer
+                [exe, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", _WINDOWS_SCRIPT],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

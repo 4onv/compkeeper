@@ -82,6 +82,8 @@ def test_long_queue_alert_says_ck_never_cancels(env):
 
 
 def test_discovery_adds_your_recent_runs_at_most_every_30_minutes(env):
+    assert not env.cfg.get("kernels.discover")  # off unless one folder turns it on (review S9)
+    env.cfg.settings["kernels.discover"] = (True, "ck.toml")
     t = env.clock["t"]
     env.fake.mine = [
         KernelInfo("alice/fresh", "Fresh", 3, t - timedelta(hours=2), "gpu"),

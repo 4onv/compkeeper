@@ -1301,6 +1301,7 @@ def _send(ctx: Context, entry: queue_mod.Entry, key: str, by: str) -> dict:
             kind = "submit_failed"
         else:  # timeout / connection / server error: it may have gone through, so stay pending
             kind = "submit_unknown"
+            _saved_state_after_send(ctx)  # it may count: better to under-report the slots than over-report
         st.add_event(
             iso(ctx.now()),
             kind,
@@ -1318,7 +1319,21 @@ def _send(ctx: Context, entry: queue_mod.Entry, key: str, by: str) -> dict:
         "slots_left_after": max(0, usable - 1),
     }
     st.add_event(iso(ctx.now()), "submit_sent", ctx.cfg.competition, event)
+    _saved_state_after_send(ctx)
     return {"result": "sent", "ref": ref}
+
+
+def _saved_state_after_send(ctx: Context) -> None:
+    """A submit changes the slots: count it in the saved state and mark it stale, so the monitor and allowed_now
+    don't report the old numbers until the next check."""
+    saved = ctx.store.get_state("state")
+    if not saved:
+        return
+    slots = saved.get("slots") or {}
+    slots["used_today"] = int(slots.get("used_today") or 0) + 1
+    slots["usable_now"] = max(0, int(slots.get("usable_now") or 0) - 1)
+    saved["slots"], saved["stale"] = slots, True
+    ctx.store.put_state("state", saved, saved["checked_utc"])
 
 
 def _output_file(ctx: Context, entry: queue_mod.Entry) -> str:

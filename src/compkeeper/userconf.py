@@ -66,12 +66,20 @@ SPECS: dict[str, Spec] = {
     "watch.desktop": Spec("bool", False, "A desktop notification for each alert from ck watch."),
     "watch.webhook": Spec("str", "", "Discord or Slack webhook for alerts. Works like a password."),
     "watch.notify": Spec("list", DEFAULT_NOTIFY, "Which alerts notify you. The rest are only logged."),
-    "watch.quiet_hours": Spec("quiet", "", 'Hold notifications in these hours, e.g. "23:00-07:00" (display zone).'),
+    "watch.quiet_hours": Spec(
+        "quiet", "", 'Hold notifications in these hours, e.g. "23:00-07:00" (your computer\'s time).'
+    ),
     "watch.interval": Spec("duration", 600, "Seconds between checks for ck service and ck watch --forever (min 60)."),
     "quota.reserve_gpu_h": Spec("hours", 0.0, "GPU hours to keep for yourself.", strict="max"),
     "quota.reserve_tpu_h": Spec("hours", 0.0, "TPU hours to keep for yourself.", strict="max"),
     "quota.alert_margin_h": Spec("hours", 2.0, "Alert when usable hours (after the reserve) drop below this."),
-    "kernels.discover": Spec("bool", True, "Also watch your notebooks that ran in the last 24 hours."),
+    "kernels.discover": Spec(
+        "bool",
+        False,
+        "Also watch your notebooks that ran in the last 24 hours. Turn it on in one folder only: it covers the whole "
+        "account, so two folders would both fetch and notify about the same runs.",
+        tables=("ck",),
+    ),
     "kernels.fetch": Spec("list", ["*.csv", "*.log", "*.txt", "*.json"], "Output files fetched when a run ends."),
     "kernels.fetch_max_mb": Spec("int", 200, "Most MB of outputs fetched per notebook version."),
     "kernels.keep_versions": Spec("int", 5, "Fetched versions kept per notebook in .ck/kernels (older are pruned)."),
@@ -306,12 +314,11 @@ alert_margin_h = 2          # alert when usable hours drop below this
 [watch]
 desktop = false
 # webhook = "https://discord.com/api/webhooks/..."   # works like a password: keep this file private
-# quiet_hours = "23:00-07:00"
+# quiet_hours = "23:00-07:00"   # in your computer's own time
 # interval = "10m"
 # notify = ["submission", "kernel.complete", "kernel.error", "kernel.queued_long", "quota.low", "deadline"]
 
 [kernels]
-discover = true             # also watch your notebooks that ran in the last 24 hours
 # fetch = ["*.csv", "*.log", "*.txt", "*.json"]
 # fetch_max_mb = 200
 # queued_alert_h = 6

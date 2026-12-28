@@ -174,7 +174,7 @@ def deliver(
     notify_list = list(ctx.cfg.get("watch.notify"))
     wanted = [a for a in pending if userconf.wants(notify_list, a["type"])]
     held = ctx.store.get_state("held_alerts") or []
-    local = in_zone(ctx.now(), ctx.cfg.display_tz)
+    local = in_zone(ctx.now(), "local")  # quiet hours are about your night, so the computer's own clock
     quiet = userconf.in_quiet_hours(ctx.cfg.get("watch.quiet_hours"), local.hour * 60 + local.minute)
     now = iso(ctx.now())
     if quiet:
@@ -342,7 +342,7 @@ def view(ctx: Context, since: int | None = None, max_age: int | None = None, ref
     st = ctx.store.get_state("state")
     age = int((ctx.now() - parse_iso(st["checked_utc"])).total_seconds()) if st else None
     checked_now = False
-    if refresh or st is None or age is None or age > max_age:
+    if refresh or st is None or age is None or age > max_age or st.get("stale"):
         check(ctx)
         st, age, checked_now = ctx.store.get_state("state"), 0, True
     cursor = int(since or 0)
