@@ -2,6 +2,10 @@
 
 All notable changes. Versions follow SemVer. Store changes always ship a migration.
 
+## Unreleased
+
+- Docs: a short page on the Kaggle daily submission limit (`docs/kaggle-daily-submission-limit.md`).
+
 ## 0.1.1 (2026-12-28)
 
 Fixes for problems a new user could hit on the first run.
