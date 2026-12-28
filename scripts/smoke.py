@@ -110,9 +110,12 @@ class Mcp:
         result = self.send("tools/call", {"name": tool, "arguments": {}})
         texts = [c["text"] for c in result["content"] if c.get("type") == "text"]
         try:
-            return json.loads(texts[0])
+            body = json.loads(texts[0])
         except (IndexError, ValueError):
             fail(f"mcp tool {tool}", f"answer is not ck JSON: {result}")
+        if bool(result.get("isError")) != (body.get("ok") is False):
+            fail(f"mcp tool {tool}", f"isError is {result.get('isError')} but ok is {body.get('ok')}")
+        return body
 
     def stderr(self) -> str:
         self.err.seek(0)
@@ -139,6 +142,8 @@ def mcp_session(ck: list[str], args: list[str], cwd: Path, env: dict) -> dict:
     )
     if init.get("serverInfo", {}).get("name") != "compkeeper":
         fail("mcp initialize", str(init))
+    if "confirm=true" not in (init.get("instructions") or ""):
+        fail("mcp initialize", "no server instructions for the agent")
     s.send("notifications/initialized", notify=True)
     listed = s.send("tools/list")["tools"]
     names = {t["name"] for t in listed}

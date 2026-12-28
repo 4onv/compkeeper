@@ -113,3 +113,50 @@ def test_both_adapters_implement_the_adapter_interface():
     for cls in (KaggleAdapter, FakeAdapter):
         missing = {n for n in wanted if not callable(getattr(cls, n, None))}
         assert not missing, f"{cls.__name__} is missing {missing}"
+
+
+def test_not_joined_reads_say_join_and_accept_the_rules_not_bad_options(monkeypatch):
+    """Kaggle answers a submissions read with 400 when you haven't joined; ck says what to do instead."""
+    from compkeeper.adapter import CompInfo
+    from compkeeper.errors import ApiError, AuthError
+
+    a = KaggleAdapter(min_interval=0)
+    monkeypatch.setattr(a, "_sdk", lambda fn: (_ for _ in ()).throw(ApiError("400 ListSubmissions", "", True, 400)))
+    info = CompInfo("Titanic", "Titanic", None, 10, joined=False)
+    monkeypatch.setattr(a, "comp_info", lambda slug: info)
+    with pytest.raises(AuthError) as e:
+        a.submissions("Titanic")
+    assert "not joined 'titanic'" in e.value.message and "/competitions/titanic/rules" in e.value.fix
+    info.joined = True  # joined: the 400 is something else, so it is kept
+    with pytest.raises(ApiError):
+        a.submissions("titanic")
+
+
+def test_leaderboard_and_file_list_page_through_the_sdk(monkeypatch, capsys):
+    """The kaggle package's leaderboard call returns one page and prints its page token; ck pages itself."""
+    from types import SimpleNamespace as NS
+
+    pages = {
+        "": NS(submissions=[NS(team_name="a", score="0.9"), NS(team_name="b", score="0.8")], next_page_token="p2"),
+        "p2": NS(submissions=[NS(team_name="c", score="0.7")], next_page_token=""),
+    }
+    files = {
+        "": NS(files=[NS(name="train.csv")], next_page_token="f2"),
+        "f2": NS(files=[NS(name="x.csv")], next_page_token=""),
+    }
+    seen = []
+
+    def fake_sdk(fn):
+        api = NS(
+            get_leaderboard=lambda req: seen.append(req.page_token) or pages[req.page_token],
+            list_data_files=lambda req: files[req.page_token],
+        )
+        return fn(NS(competitions=NS(competition_api_client=api)))
+
+    a = KaggleAdapter(min_interval=0)
+    monkeypatch.setattr(a, "_sdk", fake_sdk)
+    rows = a.leaderboard("comp", 10, page_size=2)
+    assert [r.team_name for r in rows] == ["a", "b", "c"] and seen == ["", "p2"]
+    assert len(a.leaderboard("comp", 2, page_size=2)) == 2  # stops once it has enough rows
+    assert a.data_files("comp") == ["train.csv", "x.csv"]
+    assert capsys.readouterr().out == ""

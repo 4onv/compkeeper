@@ -6,7 +6,9 @@ Same guards as the CLI. `submit` without confirm=true only returns the plan.
 """
 
 # No `from __future__ import annotations` here: the MCP library reads the real parameter types.
+import functools
 import inspect
+import json
 import sys
 from pathlib import Path
 
@@ -73,6 +75,31 @@ RETURNS = (
     'Returns JSON: {"schema": "ck/1", "ok": true, "command": ..., ...fields}. '
     'On a problem: {"ok": false, "error": {"code", "message", "fix"}}; "fix" says what to do next.'
 )
+
+
+# Shown to the model when a client connects, before it picks any tool.
+INSTRUCTIONS = """compkeeper (ck) runs one Kaggle competition safely: the one in ck.toml in the --dir folder.
+Start a session with recap (or status for just the slots). Every competition differs: read profile once.
+submit is two steps: call it without confirm to get the plan, and pass confirm=true only after the person agrees.
+After a submit, call watch every few minutes until pending is 0. Near the deadline, picks says what to select.
+Do not edit ck.toml (reserve, allow_submit, [profile]): those are the person's controls.
+On a problem the tool result is an error whose JSON has error.code, error.message and error.fix: do the fix."""
+
+
+def _as_tool_result(fn):
+    """Wrap a tool so a ck error comes back as an MCP tool error (isError true), with ck's JSON kept as the body."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        result = fn(*args, **kwargs)
+        if result.get("ok") is not False:
+            return result
+        from mcp.types import CallToolResult, TextContent
+
+        text = json.dumps(result, indent=2)
+        return CallToolResult(content=[TextContent(type="text", text=text)], structuredContent=result, isError=True)
+
+    return wrapper
 
 
 def build_tools(root: Path, adapter=None) -> dict:
@@ -356,7 +383,7 @@ def build_server(root: Path, adapter=None):
     """The MCP server with every tool registered (not started)."""
     from mcp.types import ToolAnnotations
 
-    server = _server_class()("compkeeper")
+    server = _server_class()("compkeeper", instructions=INSTRUCTIONS)
     for name, fn in build_tools(root, adapter).items():
         title, read_only, kaggle = HINTS[name]
         hints = ToolAnnotations(
@@ -366,7 +393,7 @@ def build_server(root: Path, adapter=None):
             idempotentHint=name not in NOT_IDEMPOTENT,
             openWorldHint=kaggle,
         )
-        server.tool(title=title, annotations=hints)(fn)
+        server.tool(title=title, annotations=hints)(_as_tool_result(fn))
     return server
 
 

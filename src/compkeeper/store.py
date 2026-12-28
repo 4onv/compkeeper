@@ -86,8 +86,9 @@ class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.db = sqlite3.connect(self.path)
+            if str(path) != ":memory:":
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.db = sqlite3.connect(str(path) if str(path) == ":memory:" else self.path)
         except (OSError, sqlite3.Error) as e:
             raise UsageError(
                 f"ck can't write its history file {self.path} ({e}).",

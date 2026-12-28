@@ -35,6 +35,16 @@ LOGIN_FIX = (
 _KAGGLE_LOGIN_HELP = "Authentication required to call the Kaggle API."  # first line of kaggle's generic help
 
 
+def not_joined(slug: str) -> AuthError:
+    """The one message for "you can't read or send here yet": not joined, or the rules not accepted."""
+    slug = slug.lower()
+    return AuthError(
+        f"You have not joined '{slug}' yet, or not accepted its rules, so Kaggle won't show your submissions.",
+        f"Open https://www.kaggle.com/competitions/{slug}/rules, click 'Join Competition' and accept the rules, "
+        "then run the command again.",
+    )
+
+
 def _version_tuple(text: str) -> tuple[int, ...]:
     return tuple(int(x) for x in re.findall(r"\d+", text)[:3])
 
@@ -279,9 +289,22 @@ class KaggleAdapter:
             tags=[t.name for t in (c.tags or []) if t is not None and t.name],
         )
 
+    def _why_refused(self, slug: str, e) -> Exception:
+        """Kaggle answers a submissions read with 400 or 403 when you haven't joined: say that, not "bad options"."""
+        if getattr(e, "status", None) not in (400, 403):
+            return e
+        try:
+            joined = self.comp_info(slug).joined
+        except (ApiError, AuthError, UsageError):
+            return e
+        return e if joined else not_joined(slug)
+
     def limits(self, slug: str) -> Limits:
         api = self._client()
-        lim = self._call(api.competition_get_submission_limits, slug)
+        try:
+            lim = self._call(api.competition_get_submission_limits, slug)
+        except (ApiError, AuthError) as e:
+            raise self._why_refused(slug, e) from e
         info = self.comp_info(slug)
         limit = info.max_daily or (lim.num_today + lim.num_allowed_now)
         return Limits(
@@ -304,7 +327,10 @@ class KaggleAdapter:
             req.group = group or SubmissionGroup.SUBMISSION_GROUP_ALL
             req.page_size = 100
             req.page_token = token
-            resp = self._sdk(lambda k, req=req: k.competitions.competition_api_client.list_submissions(req))
+            try:
+                resp = self._sdk(lambda k, req=req: k.competitions.competition_api_client.list_submissions(req))
+            except (ApiError, AuthError) as e:
+                raise self._why_refused(slug, e) from e
             out += [s for s in (resp.submissions or []) if s is not None]
             token = resp.next_page_token
             if not token:
@@ -371,10 +397,24 @@ class KaggleAdapter:
         out.sort(key=lambda x: x.date, reverse=True)
         return out
 
-    def leaderboard(self, slug: str, depth: int) -> list[LbRow]:
-        api = self._client()
-        raw = self._call(api.competition_leaderboard_view, slug, page_size=depth, public=True) or []
-        return rank_rows([(r.team_name or "", _score(r.score)) for r in raw if r is not None])[:depth]
+    def leaderboard(self, slug: str, depth: int, page_size: int = 200, max_pages: int = 50) -> list[LbRow]:
+        """The public leaderboard from rank 1, `depth` rows deep. Paged through kagglesdk directly: the kaggle
+        package's competition_leaderboard_view returns one page and prints "Next Page Token = ..." instead."""
+        from kagglesdk.competitions.types.competition_api_service import ApiGetLeaderboardRequest
+
+        raw, token = [], ""
+        for _ in range(max_pages):
+            req = ApiGetLeaderboardRequest()
+            req.competition_name = slug
+            req.override_public = True  # the public board, also after the competition closes
+            req.page_size = min(page_size, depth)
+            req.page_token = token
+            resp = self._sdk(lambda k, req=req: k.competitions.competition_api_client.get_leaderboard(req))
+            raw += [r for r in (resp.submissions or []) if r is not None]
+            token = resp.next_page_token
+            if not token or len(raw) >= depth:
+                break
+        return rank_rows([(r.team_name or "", _score(r.score)) for r in raw])[:depth]
 
     def quota(self) -> Quota | None:
         api = self._client()
@@ -397,10 +437,16 @@ class KaggleAdapter:
 
     def data_files(self, slug: str, max_pages: int = 10) -> list[str]:
         """Names of the competition's data files (paths inside the data), up to max_pages x 200. Read-only."""
+        from kagglesdk.competitions.types.competition_api_service import ApiListDataFilesRequest
+
         names: list[str] = []
-        token = None
+        token = ""
         for _ in range(max_pages):
-            listing = self._call(self._client().competition_list_files, slug, token, 200)
+            req = ApiListDataFilesRequest()
+            req.competition_name = slug
+            req.page_size = 200
+            req.page_token = token
+            listing = self._sdk(lambda k, req=req: k.competitions.competition_api_client.list_data_files(req))
             names += [f.name for f in (listing.files or []) if f is not None and f.name]
             token = listing.next_page_token
             if not token:
@@ -515,12 +561,14 @@ def _translate(e: Exception, status: int | None):
     if status == 401:
         return AuthError("Kaggle did not accept your login (HTTP 401).", LOGIN_FIX)
     if status == 403:
-        return AuthError(
+        err = AuthError(
             "Kaggle refused the request (HTTP 403). Most often you have not joined this competition or accepted "
             "its rules yet.",
             "Open the competition page on kaggle.com, click 'Join Competition' and accept the rules, then try again. "
             "If you already joined, log in again: kaggle auth login.",
         )
+        err.status = 403
+        return err
     if status == 404:
         return ApiError(
             "Kaggle could not find that competition or notebook.",

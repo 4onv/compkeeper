@@ -4,18 +4,23 @@ build-backend = "hatchling.build"
 
 [project]
 name = "compkeeper"
-version = "0.2.0"
+version = "0.2.1"
 description = "Let your AI agent run your Kaggle competition without burning your submissions: guarded submits, leaderboard history, MCP server."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "James Liebel" }]
-keywords = ["kaggle", "mcp", "agents", "leaderboard", "submissions", "cli"]
+keywords = [
+  "kaggle", "kaggle-api", "kaggle-cli", "kaggle-competition", "submission-limit", "leaderboard-history",
+  "mcp", "mcp-server", "agents", "ai-agents", "claude-code", "leaderboard", "submissions", "notebook", "cli",
+]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Environment :: Console",
+  "Intended Audience :: Developers",
   "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",

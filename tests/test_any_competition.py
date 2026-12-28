@@ -265,17 +265,21 @@ def test_real_adapter_pages_through_submissions_beyond_100():
 
 
 def test_real_adapter_pages_through_the_data_file_list_and_reads_pages():
-    pages = {None: (["sample_submission.csv", "a.csv"], "t2"), "t2": (["b.csv"], "")}
+    pages = {"": (["sample_submission.csv", "a.csv"], "t2"), "t2": (["b.csv"], "")}
 
-    def list_files(slug, token, size):
-        names, nxt = pages[token]
+    def list_data_files(req):
+        names, nxt = pages[req.page_token]
         return SimpleNamespace(files=[SimpleNamespace(name=n) for n in names], next_page_token=nxt)
 
     def list_pages(slug):
         return [SimpleNamespace(name="Evaluation ", content="<p>Lower   is <b>better</b>.</p>")]
 
     adapter = KaggleAdapter(min_interval=0)
-    adapter._api = SimpleNamespace(competition_list_files=list_files, competition_list_pages=list_pages)
+    adapter._api = SimpleNamespace(competition_list_pages=list_pages)
+    client = SimpleNamespace(
+        competitions=SimpleNamespace(competition_api_client=SimpleNamespace(list_data_files=list_data_files))
+    )
+    adapter._sdk = lambda fn: fn(client)
     assert adapter.data_files("c") == ["sample_submission.csv", "a.csv", "b.csv"]
     assert adapter.pages("c") == {"Evaluation": "Lower is better ."}
 
