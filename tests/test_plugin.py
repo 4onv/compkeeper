@@ -13,10 +13,26 @@ def version():
     return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 
 
+def without_mcp(text: str) -> str:
+    """The skill-only plugin declares no MCP server, so the directory refuses text that tells Claude to run one."""
+    for a, b in (
+        (" through the `ck` (compkeeper) command or its MCP tools.", " through the `ck` (compkeeper) command."),
+        ("`ck watch --state --json` (MCP: `get_monitor_state`). It answers", "`ck watch --state --json`. It answers"),
+        ("use `--again` / `again=true`.", "use `--again`."),
+    ):
+        assert text.count(a) == 1, a
+        text = text.replace(a, b)
+    return re.sub(r"## MCP tools \(`ck mcp`\)\n.*?\n(?=## )", "", text, flags=re.S)
+
+
 def test_every_skill_copy_is_the_same():
     text = SKILL.read_text(encoding="utf-8")
-    for plugin in ("compkeeper", "compkeeper-skill"):
-        assert (ROOT / "plugins" / plugin / "skills" / "compkeeper" / "SKILL.md").read_text(encoding="utf-8") == text
+    full = ROOT / "plugins" / "compkeeper" / "skills" / "compkeeper" / "SKILL.md"
+    assert full.read_text(encoding="utf-8") == text
+    skill_only_path = ROOT / "plugins" / "compkeeper-skill" / "skills" / "compkeeper" / "SKILL.md"
+    skill_only = skill_only_path.read_text(encoding="utf-8")
+    assert skill_only == without_mcp(text)
+    assert "mcp" not in skill_only.lower()
 
 
 def test_skill_description_triggers_on_kaggle_work_and_links_are_absolute():

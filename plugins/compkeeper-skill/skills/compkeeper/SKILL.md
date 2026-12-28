@@ -1,6 +1,6 @@
 ---
 name: compkeeper
-description: "Kaggle competition helper: use it whenever you work on a Kaggle competition, and before you run `kaggle competitions submit`. It covers submissions left today and the daily limit (including after a 429), checking a file against the sample, code competition notebook submits, notebook runs on Kaggle (queued, failed, their logs), GPU or TPU quota, leaderboard history and choosing final submissions, through the `ck` (compkeeper) command or its MCP tools. Not made by Kaggle."
+description: "Kaggle competition helper: use it whenever you work on a Kaggle competition, and before you run `kaggle competitions submit`. It covers submissions left today and the daily limit (including after a 429), checking a file against the sample, code competition notebook submits, notebook runs on Kaggle (queued, failed, their logs), GPU or TPU quota, leaderboard history and choosing final submissions, through the `ck` (compkeeper) command. Not made by Kaggle."
 ---
 
 # compkeeper (`ck`)
@@ -11,7 +11,7 @@ submit. Safety details: https://github.com/James-Liebel/compkeeper/blob/main/SAF
 
 ## Setup (once per competition)
 
-If `ck` isn't installed, ask the person before installing it: `pip install compkeeper` (or `uvx --from compkeeper ck`).
+If `ck` isn't installed, ask the person to install it with `pip install compkeeper` (it's on PyPI; source and safety notes are linked above).
 
 ```bash
 kaggle auth login               # ck uses the official kaggle login
@@ -31,7 +31,7 @@ If `ck` isn't on PATH (Windows Application Control blocks it sometimes), use `py
 2. `ck check preds.csv --json`: does the file match the sample submission? Fix problems before submitting.
 3. `ck submit preds.csv -m "what this is" --by <your-name> --json` shows the plan (nothing is sent). Add `--yes`
    to send, only after the person agrees. Code competitions: `ck submit -k owner/notebook -v 3 -m "msg" --yes`.
-4. After a submit or a notebook push: `ck watch --state --json` (MCP: `get_monitor_state`). It answers from saved state
+4. After a submit or a notebook push: `ck watch --state --json`. It answers from saved state
    without calling Kaggle while fresh. Pass `--since <cursor>` from the last answer to get only new alerts.
    `allowed_now` says whether a submit or a GPU/TPU run is OK right now and why not.
 5. Notebook runs: `ck kernels track owner/notebook` after you push a version, then `ck kernels --json`. When a run
@@ -42,16 +42,7 @@ If `ck` isn't on PATH (Windows Application Control blocks it sometimes), use `py
    them, so pass the instructions to the person; never say the picks were made.
 
 `ck log --json` shows who sent what. `ck fill` sends the person's queue file (people only; agents use submit).
-Re-running the same notebook version is a new submission: use `--again` / `again=true`.
-
-## MCP tools (`ck mcp`)
-
-`get_monitor_state`, `get_daily_recap`, `get_submission_budget`, `get_competition_profile`, `list_submissions`,
-`fetch_submission_results`, `list_notebook_runs`, `get_accelerator_quota`, `suggest_final_picks`,
-`save_leaderboard_snapshot`, `get_leaderboard_history`, `check_submission_file`, `preview_fill_queue`,
-`submit_predictions`, `list_submit_attempts`, `check_setup`. Call `submit_predictions` without `confirm` to get the
-plan; call it again with `confirm=true` to send. Pass `by` with your agent name. In Claude Code, `ck mcp` without `--dir` uses the
-project folder.
+Re-running the same notebook version is a new submission: use `--again`.
 
 ## Rules for agents
 

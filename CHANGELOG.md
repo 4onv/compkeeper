@@ -11,6 +11,9 @@ All notable changes. Versions follow SemVer. Store changes always ship a migrati
 - The skill's README has example prompts, a no-account way to try it, what it runs, sends and stores, and
   troubleshooting. The skill description is a plain one-line string, since some directory importers showed the
   folded YAML form wrongly.
+- The skill-only plugin (`compkeeper-skill`) no longer mentions `ck mcp` or the MCP tools: it declares no server,
+  and the Claude directory refuses plugin text that points at an undeclared one. The full plugin and the
+  skills.sh copy keep the MCP section. The skill now asks the person to install `ck` instead of offering to.
 - The licence files said "Copyright 2018 Kaggle Inc" in the appendix, copied by mistake from the template. They
   now say "Copyright 2026 James Liebel". compkeeper is independent and not made by Kaggle (see NOTICE).
 - MCP tool names changed; set `CK_MCP_LEGACY_NAMES=1` for the old ones. Every tool is now snake_case verb_noun

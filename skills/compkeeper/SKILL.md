@@ -11,7 +11,7 @@ submit. Safety details: https://github.com/James-Liebel/compkeeper/blob/main/SAF
 
 ## Setup (once per competition)
 
-If `ck` isn't installed, ask the person before installing it: `pip install compkeeper` (or `uvx --from compkeeper ck`).
+If `ck` isn't installed, ask the person to install it with `pip install compkeeper` (it's on PyPI; source and safety notes are linked above).
 
 ```bash
 kaggle auth login               # ck uses the official kaggle login

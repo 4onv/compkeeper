@@ -36,11 +36,11 @@ Every command in the skill works in that folder. `ck demo` prints a short tour o
 
 ## What runs, what is sent, what is stored
 
-- **Runs:** the skill has no MCP server, hooks or scripts, and runs nothing by itself. It tells Claude which `ck`
+- **Runs:** the skill has no server, hooks or scripts, and runs nothing by itself. It tells Claude which `ck`
   commands to use, and Claude runs them in your shell with your usual permission prompts. If `ck` isn't
-  installed, Claude asks you before running `pip install compkeeper`.
+  installed, Claude asks you to install it (`pip install compkeeper`).
 - **Sent:** `ck` talks to Kaggle only through the official `kaggle` package and its login. A submit is only sent
-  after you agree (`--yes`, or `confirm=true` over MCP). Two other network calls, both optional: a webhook you set
+  after you agree (`--yes`). Two other network calls, both optional: a webhook you set
   up yourself, and downloading your own notebook outputs from the links Kaggle gives.
 - **Stored:** a `.ck/` folder in your competition folder: the submission log, leaderboard snapshots (public team
   names, ranks and scores) and notebook logs with secrets masked. Nothing leaves your machine except the calls
