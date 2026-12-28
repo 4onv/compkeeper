@@ -13,7 +13,7 @@ from pathlib import Path
 from . import SCHEMA, __version__, core, monitor, render, service
 from . import kernels as kernels_mod
 from .adapter import KaggleAdapter, OfflineAdapter
-from .config import Config, load, write_default
+from .config import Config, check_slug, load, write_default
 from .errors import EXIT_OK, CkError, UsageError
 from .store import Store
 
@@ -342,7 +342,7 @@ def _init(args, adapter) -> int:
         raise UsageError(
             "ck init needs the competition name.", "Example: ck init titanic (or ck init --demo to practice)"
         )
-    slug = "example-comp" if args.demo else args.competition.rstrip("/").split("/")[-1].lower()  # names are lowercase
+    slug = "example-comp" if args.demo else check_slug(args.competition.rstrip("/").split("/")[-1], "ck init")
     if cfg_path.exists() and not args.force:
         raise UsageError(
             "ck.toml already exists here.", "Edit it, or run: ck init " + slug + " --force", id="usage.exists"

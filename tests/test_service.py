@@ -109,3 +109,53 @@ def test_log_flag_sends_output_to_a_file(env, capsys):
     log = env.root / ".ck" / "service.log"
     assert main(["--dir", str(env.root), "--log", str(log), "watch", "--once"], adapter=env.fake) == 0
     assert capsys.readouterr().out == "" and log.read_text(encoding="utf-8").startswith("-- ")
+
+
+def test_a_hostile_competition_name_never_reaches_a_unit_file(env, tmp_path):
+    """Review B1: a newline in the slug used to add an ExecStartPre line to the systemd units."""
+    from compkeeper.config import load
+
+    toml = env.root / "ck.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace(
+            'competition = "example-comp"', 'competition = "titanic\\nExecStartPre=/bin/sh -c id"'
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(UsageError) as e:
+        load(env.root)
+    assert e.value.id == "config.bad"
+    env.cfg.competition = "titanic\nExecStartPre=/bin/sh -c id"  # even if a Config is built by hand
+    with pytest.raises(UsageError):
+        service.plan(env.ctx, platform="linux", home=tmp_path, has_systemd=True)
+
+
+def test_folder_paths_are_escaped_for_each_scheduler(make_env, tmp_path):
+    root = tmp_path / "100%h $HOME -- x"
+    root.mkdir()
+    env = make_env()
+    env.cfg.root = root
+    linux = service.plan(env.ctx, platform="linux", home=tmp_path, has_systemd=True)
+    unit = linux["files"][0]["content"]
+    exec_line = next(ln for ln in unit.splitlines() if ln.startswith("ExecStart="))
+    assert "100%%h $$HOME" in exec_line and "100%h" not in exec_line and exec_line.count('"') % 2 == 0
+    assert all("ExecStartPre" not in f["content"] for f in linux["files"])
+    cron = service.plan(env.ctx, platform="linux", home=tmp_path, has_systemd=False)["cron"]
+    assert "100\\%h" in cron
+    mac = service.plan(env.ctx, platform="darwin", home=tmp_path)["files"][0]["content"]
+    xml.dom.minidom.parseString(mac.encode("utf-8"))  # "--" in the folder name can't break the comment
+    win = service.plan(env.ctx, platform="win32", home=tmp_path)["files"][0]["content"]
+    xml.dom.minidom.parseString(win.encode("utf-16"))
+
+
+def test_a_line_break_in_the_folder_is_refused(env, tmp_path):
+    env.cfg.root = Path("/tmp/a\nExecStartPre=/bin/sh")
+    with pytest.raises(UsageError) as e:
+        service.plan(env.ctx, platform="linux", home=tmp_path, has_systemd=True)
+    assert e.value.id == "service.unsupported"
+
+
+def test_the_plan_shows_each_file_it_would_write_with_a_hash(env, capsys):
+    assert main(["--dir", str(env.root), "service", "install"], adapter=env.fake) == 0
+    out = capsys.readouterr().out
+    assert "(sha256 " in out and "    | " in out and "watch" in out

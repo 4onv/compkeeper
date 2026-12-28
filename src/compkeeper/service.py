@@ -22,6 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from .config import check_slug
 from .core import Context
 from .errors import UsageError
 
@@ -49,6 +50,30 @@ def _python(platform: str) -> str:
         if w.is_file():
             return str(w)
     return str(exe)
+
+
+def _systemd_arg(arg: str) -> str:
+    """One ExecStart word: double-quoted, with systemd's specifiers (%) and variables ($) taken literally."""
+    arg = arg.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+    return f'"{arg}"'
+
+
+def _cron_line(cmd: list[str]) -> str:
+    """cron reads % as a newline, so escape it after shell quoting."""
+    return " ".join(shlex.quote(a) for a in cmd).replace("%", "\\%")
+
+
+def _comment_safe(text: str) -> str:
+    return text.replace("--", "- -")
+
+
+def _check_path(root: Path) -> None:
+    if any(c in str(root) for c in "\n\r\0"):
+        raise UsageError(
+            "The project folder's name has a line break in it, so ck won't put it in a scheduler file.",
+            "Move the project to a folder with a plain name, then run ck service install again.",
+            id="service.unsupported",
+        )
 
 
 def command(ctx: Context, platform: str) -> list[str]:
@@ -123,9 +148,12 @@ def _mac(ctx: Context, name: str, cmd: list[str], every: int, home: Path) -> dic
     plist = home / "Library" / "LaunchAgents" / f"{label}.plist"
     log = escape(cmd[cmd.index("--log") + 1])
     args = "\n".join(f"    <string>{escape(a)}</string>" for a in cmd)
+    note = _comment_safe(
+        f"{MARKER}: ck watch once per interval for {escape(str(ctx.cfg.root))}. Remove: ck service uninstall"
+    )
     content = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- {MARKER}: ck watch --once for {escape(str(ctx.cfg.root))}. Remove with: ck service uninstall -->
+<!-- {note} -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -156,7 +184,6 @@ def _mac(ctx: Context, name: str, cmd: list[str], every: int, home: Path) -> dic
 
 
 def _linux(ctx: Context, name: str, cmd: list[str], every: int, home: Path, has_systemd: bool) -> dict:
-    line = " ".join(shlex.quote(a) for a in cmd)
     if not has_systemd:
         minutes = max(1, every // 60)
         return {
@@ -164,7 +191,7 @@ def _linux(ctx: Context, name: str, cmd: list[str], every: int, home: Path, has_
             "install": [],
             "uninstall": [],
             "status": None,
-            "cron": f"*/{minutes} * * * * {line}  # {MARKER}",
+            "cron": f"*/{minutes} * * * * {_cron_line(cmd)}  # {MARKER}",
             "where": "your crontab (crontab -e)",
         }
     unit_dir = home / ".config" / "systemd" / "user"
@@ -174,7 +201,7 @@ Description=compkeeper watch for {ctx.cfg.competition}
 
 [Service]
 Type=oneshot
-ExecStart={line}
+ExecStart={" ".join(_systemd_arg(a) for a in cmd)}
 """
     timer = f"""# {MARKER}: runs {name}.service every {every} s. Remove with: ck service uninstall
 [Unit]
@@ -213,6 +240,8 @@ def plan(
 ) -> dict:
     platform = platform or sys.platform
     home = home or Path.home()
+    _check_path(ctx.cfg.root.resolve())
+    check_slug(ctx.cfg.competition, "ck.toml")  # it goes into file names and unit descriptions
     name = name_for(ctx)
     cmd = command(ctx, platform)
     every = _interval(ctx, interval)
@@ -230,6 +259,8 @@ def plan(
             "Run ck watch --once from your own scheduler every 10 minutes.",
             id="service.unsupported",
         )
+    for f in p["files"]:
+        f["sha256"] = hashlib.sha256(f["content"].encode("utf-8")).hexdigest()
     return {"platform": platform, "name": name, "interval_s": every, "command": cmd, **p}
 
 

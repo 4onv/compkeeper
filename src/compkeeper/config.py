@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -114,6 +115,21 @@ def write_default(root: Path, competition: str, output_file: str = "submission.c
     return path
 
 
+SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,99}")
+
+
+def check_slug(name: str, where: str = "ck.toml") -> str:
+    """A Kaggle competition name as in its URL: lowercase letters, digits and hyphens. Anything else is refused,
+    because the name ends up in file names, links and (with ck service) scheduler files."""
+    slug = name.strip().lower()
+    if not SLUG.fullmatch(slug):
+        raise _bad(
+            f"The competition name in {where} isn't a Kaggle name: {name[:60]!r}.",
+            'Use the name from the competition URL, only letters, digits and hyphens, e.g. competition = "titanic"',
+        )
+    return slug
+
+
 def find_root(start: Path) -> Path | None:
     for folder in [start, *start.parents]:
         if (folder / CONFIG_NAME).is_file():
@@ -141,6 +157,7 @@ def load(start: Path, flags: dict | None = None, user: userconf.UserConfig | Non
     comp = data.get("competition")
     if not isinstance(comp, str) or not comp:
         raise _bad("ck.toml needs a competition name.", 'Add a line like: competition = "titanic"')
+    comp = check_slug(comp, "ck.toml")
     reserve = data.get("reserve", 0)
     if not isinstance(reserve, int) or isinstance(reserve, bool) or reserve < 0:
         raise _bad("reserve in ck.toml must be a whole number, 0 or more.", "Set for example: reserve = 1")

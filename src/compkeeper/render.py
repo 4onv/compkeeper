@@ -542,7 +542,9 @@ def service(d: dict, tz: str) -> str:
             lines.append(f"  run: {' '.join(d['command'])}")
             lines.append(f"  {every}")
         for f in d["files"]:
-            lines.append(f"  {'write' if verb == 'install' else 'remove'} {f['path']}")
+            lines.append(f"  {'write' if verb == 'install' else 'remove'} {f['path']}  (sha256 {f['sha256'][:12]})")
+            if verb == "install":
+                lines += ["    | " + ln for ln in f["content"].rstrip("\n").splitlines()]
         for c in d[verb]:
             lines.append("  then: " + " ".join(c))
         lines.append(f"Nothing changed yet. To do it: ck service {verb} --yes")
