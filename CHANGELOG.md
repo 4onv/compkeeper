@@ -45,7 +45,7 @@ want, with one saved state that agents read without calling Kaggle.
   docs/scheduling.md.
 - Store migration 4: kernels, monitor state and held quota hours. A 0.2 database upgrades on first run.
 
-## 0.2.1 (unreleased)
+## 0.2.1 (2026-12-28)
 
 Fixes from a first-time user walkthrough.
 
