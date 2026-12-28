@@ -1,5 +1,6 @@
 {
   "name": "compkeeper-skill",
+  "displayName": "compkeeper",
   "description": "Kaggle competition skill: tells Claude to submit through ck (compkeeper) so it stays under the daily limit, and to use it for notebook runs, quota and leaderboard history.",
   "version": "0.3.0",
   "author": {
@@ -7,6 +8,8 @@
   },
   "homepage": "https://github.com/James-Liebel/compkeeper",
   "repository": "https://github.com/James-Liebel/compkeeper",
+  "supportUrl": "https://github.com/James-Liebel/compkeeper/issues",
+  "privacyPolicyUrl": "https://github.com/James-Liebel/compkeeper/blob/main/SAFETY.md",
   "license": "Apache-2.0",
   "keywords": [
     "kaggle",
@@ -17,5 +20,5 @@
     "notebooks",
     "gpu-quota"
   ],
-  "icon": "./icon.png"
+  "icon": "./.claude-plugin/icon.png"
 }
