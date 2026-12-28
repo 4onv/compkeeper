@@ -2,7 +2,7 @@
 
 All notable changes. Versions follow SemVer. Store changes always ship a migration.
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-28)
 
 ck now watches everything around your submissions too: notebook runs, GPU/TPU quota and deadlines, on a timer if you
 want, with one saved state that agents read without calling Kaggle.
