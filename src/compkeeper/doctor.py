@@ -83,10 +83,14 @@ def check_clock(tz: str) -> list[dict]:
                 _item("time zone", "fail", f"display_tz = {tz!r} isn't a zone name.", 'Use e.g. "America/Chicago".')
             ]
     local = now.astimezone()
+    reset_local = next_reset(now).astimezone()
     detail = (
-        f"Your computer says {local.strftime('%H:%M')} {local.tzname()}; Kaggle's day (the submission reset) starts "
-        f"at 00:00 UTC, which is {reset.strftime('%H:%M')} in {tz}."
+        f"Your computer says {local.strftime('%H:%M')} {local.tzname()}. Kaggle's day (the submission reset) starts "
+        f"at 00:00 UTC, which is {reset_local.strftime('%H:%M')} {reset_local.tzname()}"
     )
+    if tz.upper() != "UTC" and tz.lower() != "local":
+        detail += f" ({reset.strftime('%H:%M')} in {tz})"
+    detail += "."
     return [_item("clock", "ok", detail)]
 
 
