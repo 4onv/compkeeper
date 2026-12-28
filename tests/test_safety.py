@@ -58,7 +58,16 @@ def test_ck_reads_only_its_own_environment_variables():
     """ck reads its own CK_* settings and the standard config-folder variables, nothing else (no secrets)."""
     import re
 
-    allowed = {"CK_BY", "CK_USER_CONFIG", "CK_STATE_DIR", "CK_OFFLINE", "CK_JSON", "APPDATA", "XDG_CONFIG_HOME"}
+    allowed = {
+        "CK_BY",
+        "CK_USER_CONFIG",
+        "CK_STATE_DIR",
+        "CK_OFFLINE",
+        "CK_JSON",
+        "APPDATA",
+        "XDG_CONFIG_HOME",
+        "CLAUDE_PROJECT_DIR",
+    }
     for path in SRC.glob("*.py"):
         text = path.read_text(encoding="utf-8")
         names = re.findall(r"(?:environ\.get|getenv|environ\[)\(?\s*[\"']([A-Z_]+)[\"']", text)

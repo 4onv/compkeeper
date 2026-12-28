@@ -1002,6 +1002,22 @@ class FakeAdapter:
         return len(data)
 
 
+class OfflineAdapter:
+    """CK_OFFLINE=1: every Kaggle call is refused, so only saved data answers (ck log, lb history, watch --state)."""
+
+    def __getattr__(self, name):
+        def refuse(*args, **kwargs):
+            raise ApiError(
+                "CK_OFFLINE=1 is set, so ck won't call Kaggle.",
+                "Unset CK_OFFLINE, or use what reads saved data: ck log, ck lb history, ck watch --state.",
+                True,
+                None,
+                id="offline",
+            )
+
+        return refuse
+
+
 @dataclass
 class FakeRun:
     """A notebook version in the fake Kaggle: queued -> running -> complete / error, with a log and outputs."""

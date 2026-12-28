@@ -32,6 +32,10 @@ TOOLS = {
     "watch",
     "recap",
     "picks",
+    "monitor",
+    "quota",
+    "kernels",
+    "doctor",
 }
 
 

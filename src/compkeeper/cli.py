@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import SCHEMA, __version__, core, monitor, render, service
 from . import kernels as kernels_mod
-from .adapter import KaggleAdapter
+from .adapter import KaggleAdapter, OfflineAdapter
 from .config import Config, load, write_default
 from .errors import EXIT_OK, CkError, UsageError
 from .store import Store
@@ -39,7 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog="ck", description=DESCRIPTION, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--version", action="version", version=f"compkeeper {__version__}")
     p.add_argument("--json", action="store_true", help="print machine-readable JSON (schema ck/1)")
-    p.add_argument("--dir", default=".", help="project folder that holds ck.toml (default: current folder)")
+    p.add_argument("--dir", default=None, help="project folder that holds ck.toml (default: current folder)")
     p.add_argument("--log", help=argparse.SUPPRESS)  # ck service: append output to this file (no console)
     p.add_argument("--tz", help='show times in this zone for this run, e.g. "America/Chicago" or "local"')
     sub = p.add_subparsers(dest="cmd", parser_class=_Parser, metavar="command")
@@ -135,7 +135,9 @@ def _out(args, command: str, data: dict, text: str, tz: str = "UTC") -> None:
 
 def make_context(root: Path, adapter=None, flags: dict | None = None) -> core.Context:
     cfg: Config = load(root, flags)
-    return core.Context(cfg, adapter or KaggleAdapter(), Store(cfg.db_path))
+    if adapter is None:
+        adapter = OfflineAdapter() if os.environ.get("CK_OFFLINE") == "1" else KaggleAdapter()
+    return core.Context(cfg, adapter, Store(cfg.db_path))
 
 
 def _watch(ctx: core.Context, a) -> dict:
@@ -202,6 +204,8 @@ COMMANDS = {
 
 def run(args, adapter=None) -> int:
     cmd = args.cmd
+    if getattr(args, "dir", None) is None:  # ck mcp started by Claude Code: the project it was opened in
+        args.dir = (os.environ.get("CLAUDE_PROJECT_DIR") if cmd == "mcp" else None) or "."
     if cmd is None:
         build_parser().print_help()
         return EXIT_OK

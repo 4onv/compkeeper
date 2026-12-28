@@ -110,7 +110,7 @@ def test_every_mcp_tool_matches_a_cli_command():
 
     tools = build_tools(Path("."), FakeAdapter())
     assert set(tools) == set(CLI_COMMAND) == set(HINTS)
-    assert set(CLI_COMMAND.values()) <= set(COMMANDS)
+    assert set(CLI_COMMAND.values()) <= set(COMMANDS) | {"doctor"}  # ck doctor runs without a ck.toml too
 
 
 def test_mcp_watch_recap_and_picks_answer_like_the_cli(env):
@@ -141,3 +141,43 @@ def test_ck_errors_are_mcp_tool_errors_with_the_json_kept(tmp_path):
     assert dumped["isError"] is True and dumped["structuredContent"]["error"]["fix"]
     assert json.loads(dumped["content"][0]["text"])["error"]["code"] == "usage"
     assert "confirm=true" in INSTRUCTIONS and len(INSTRUCTIONS) < 800
+
+
+def test_monitor_tool_answers_from_saved_state_without_calling_kaggle(env):
+    tools = build_tools(env.root, env.fake)
+    first = tools["monitor"]()
+    assert first["ok"] and first["checked_now"] and first["allowed_now"]["submit"]["ok"]
+    calls = len(env.fake.calls)
+    again = tools["monitor"](since=first["cursor"])
+    assert again["ok"] and not again["checked_now"] and len(env.fake.calls) == calls and again["alerts"] == []
+
+
+def test_new_tools_match_the_cli_json(env, capsys):
+    import json
+
+    from compkeeper.adapter import Quota
+    from compkeeper.cli import main
+
+    env.fake.quota_value = Quota(3, 30, 0, 20, env.clock["t"])
+    env.fake.add_run("alice/train", 2, "running")
+    tools = build_tools(env.root, env.fake)
+    mcp_kernels = tools["kernels"](track="alice/train")
+    assert mcp_kernels["tracked_now"]["version"] == 2 and mcp_kernels["kernels"][0]["status"] == "running"
+    for tool, argv in (("quota", ["quota"]), ("monitor", ["watch", "--state"])):
+        assert main(["--dir", str(env.root), "--json", *argv], adapter=env.fake) == 0
+        cli = json.loads(capsys.readouterr().out)
+        mcp = tools[tool]()
+        drop = {"command", "age_s", "checked_now", "fresh"}
+        assert {k: v for k, v in cli.items() if k not in drop} == {k: v for k, v in mcp.items() if k not in drop}
+    assert tools["doctor"]()["checks"]
+
+
+def test_mcp_dir_defaults_to_claude_project_dir(env, monkeypatch):
+    from compkeeper import cli, mcp_server
+
+    seen = {}
+    monkeypatch.setattr(mcp_server, "serve", lambda root, adapter=None: seen.setdefault("root", root))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(env.root))
+    assert cli.main(["mcp"]) == 0 and seen["root"] == env.root
+    seen.clear()
+    assert cli.main(["--dir", "elsewhere", "mcp"]) == 0 and seen["root"].name == "elsewhere"

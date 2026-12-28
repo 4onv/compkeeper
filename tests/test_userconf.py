@@ -92,3 +92,14 @@ def test_ck_json_env_var_turns_on_json(env, capsys, monkeypatch):
     monkeypatch.setenv("CK_JSON", "1")
     assert main(["--dir", str(env.root), "config"], adapter=env.fake) == 0
     assert json.loads(capsys.readouterr().out)["command"] == "config"
+
+
+def test_ck_offline_refuses_kaggle_calls_but_saved_state_still_answers(env, capsys, monkeypatch):
+    from compkeeper import monitor
+
+    monitor.check(env.ctx)  # a saved state from an earlier check
+    monkeypatch.setenv("CK_OFFLINE", "1")
+    assert main(["--dir", str(env.root), "--json", "status"]) == 5
+    assert json.loads(capsys.readouterr().out)["error"]["id"] == "offline"
+    assert main(["--dir", str(env.root), "--json", "watch", "--state", "--max-age", "999999999"]) == 0
+    assert json.loads(capsys.readouterr().out)["checked_now"] is False
