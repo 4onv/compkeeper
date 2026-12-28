@@ -42,6 +42,7 @@ def not_joined(slug: str) -> AuthError:
         f"You have not joined '{slug}' yet, or not accepted its rules, so Kaggle won't show your submissions.",
         f"Open https://www.kaggle.com/competitions/{slug}/rules, click 'Join Competition' and accept the rules, "
         "then run the command again.",
+        id="auth.not_joined",
     )
 
 
@@ -61,6 +62,7 @@ def _check_kaggle_version(version_of=None) -> None:
         raise UsageError(
             f"compkeeper needs the kaggle package {MIN_KAGGLE_VERSION} or newer; you have {have}.",
             f'Run: pip install -U "kaggle>={MIN_KAGGLE_VERSION},<3"',
+            id="api.package",
         )
 
 
@@ -200,6 +202,7 @@ class KaggleAdapter:
                 raise UsageError(
                     "The official 'kaggle' package is not installed.",
                     f'Run: pip install "kaggle>={MIN_KAGGLE_VERSION},<3"',
+                    id="api.package",
                 ) from e
             api = KaggleApi()
             said = io.StringIO()
@@ -213,6 +216,7 @@ class KaggleAdapter:
                 raise AuthError(
                     "No Kaggle login found, or Kaggle rejected it." + (f" Kaggle said: {detail}" if detail else ""),
                     LOGIN_FIX,
+                    id="auth.missing",
                 ) from e
             if said.getvalue().strip():
                 print(said.getvalue().strip(), file=sys.stderr)  # warnings, e.g. about file permissions
@@ -236,6 +240,7 @@ class KaggleAdapter:
                     f"The kaggle package failed inside compkeeper: {str(e)[:200]}",
                     f'Update both: pip install -U compkeeper "kaggle>={MIN_KAGGLE_VERSION},<3". '
                     f"If it still happens, please report it at {ISSUES}",
+                    id="api.package",
                 ) from e
             except Exception as e:
                 self._last_call = time.monotonic()
@@ -273,6 +278,7 @@ class KaggleAdapter:
                 raise UsageError(
                     f"Kaggle has no competition called '{slug}'.",
                     "Check the name in the competition URL (kaggle.com/competitions/<name>).",
+                    id="api.not_found",
                 ) from e
             raise
 
@@ -510,6 +516,7 @@ class KaggleAdapter:
                     "Also check the notebook version exists and finished.",
                     definite=True,
                     status=400,
+                    id="api.rejected",
                 ) from e
             raise
         return _ref_or_raise(resp)
@@ -532,6 +539,7 @@ def _ref_or_raise(resp) -> int | None:
             "The file upload to Kaggle failed, so nothing was submitted.",
             "Check your internet connection, then run the same command again.",
             definite=True,
+            id="api.rejected",
         )
     ref = getattr(resp, "ref", None)
     return int(ref) if ref else None
@@ -569,13 +577,14 @@ def _translate(e: Exception, status: int | None):
     """Turn a failure into a CkError. `definite` = Kaggle surely did not process it (4xx or a local error)."""
     definite = status is not None and 400 <= status < 500  # a ValueError may be a cut-short reply: not definite
     if status == 401:
-        return AuthError("Kaggle did not accept your login (HTTP 401).", LOGIN_FIX)
+        return AuthError("Kaggle did not accept your login (HTTP 401).", LOGIN_FIX, id="auth.rejected")
     if status == 403:
         err = AuthError(
             "Kaggle refused the request (HTTP 403). Most often you have not joined this competition or accepted "
             "its rules yet.",
             "Open the competition page on kaggle.com, click 'Join Competition' and accept the rules, then try again. "
             "If you already joined, log in again: kaggle auth login.",
+            id="auth.forbidden",
         )
         err.status = 403
         return err
@@ -585,17 +594,41 @@ def _translate(e: Exception, status: int | None):
             "Check the names, and that the competition still accepts submissions.",
             definite=True,
             status=404,
+            id="api.not_found",
         )
     if status == 429:
-        return ApiError("Kaggle says too many requests.", "Wait a few minutes, then try again.", True, 429)
+        wait = _retry_after(e)
+        return ApiError(
+            "Kaggle says too many requests (HTTP 429).",
+            f"Wait {wait // 60 or 1} minute(s), then try again. Another tool may be using the same login.",
+            True,
+            429,
+            id="api.rate_limited",
+            retry_after_s=wait,
+        )
     if definite:
         return ApiError(
-            f"Kaggle rejected the request: {str(e)[:200]}", "Check the names and options you gave.", True, status
+            f"Kaggle rejected the request: {str(e)[:200]}",
+            "Check the names and options you gave.",
+            True,
+            status,
+            id="api.rejected",
         )
     return ApiError(
         f"Could not reach Kaggle, or it did not answer: {str(e)[:200]}",
         "Check your internet connection. If this was a submit, run: ck subs --sync (it may have gone through).",
+        id="api.unreachable",
+        settle_with="ck subs --sync",
     )
+
+
+def _retry_after(e: Exception, default: int = 300) -> int:
+    """Seconds from Kaggle's Retry-After header, when it sent one."""
+    resp = getattr(e, "response", None)
+    try:
+        return max(1, int(float(resp.headers.get("Retry-After"))))
+    except (AttributeError, TypeError, ValueError):
+        return default
 
 
 # ---------------------------------------------------------------------------

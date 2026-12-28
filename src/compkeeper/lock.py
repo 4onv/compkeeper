@@ -48,6 +48,7 @@ def file_lock(path: Path, timeout: float = 60.0):
                     raise UsageError(
                         "Another ck command is submitting right now.",
                         "Wait a minute and run the command again (lock file: " + str(path) + ").",
+                        id="submit.busy",
                     ) from None
                 time.sleep(0.2)
         try:

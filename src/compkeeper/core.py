@@ -134,6 +134,7 @@ def init_check(ctx: Context) -> dict:
             f"You have not joined '{info.slug}' yet.",
             f"Open https://www.kaggle.com/competitions/{info.slug}, click 'Join Competition', "
             f"then run: ck init {info.slug}",
+            id="auth.not_joined",
         )
     p = ctx.profile(refresh=True)
     return {
@@ -1036,9 +1037,12 @@ def _live_slots(ctx: Context) -> Slots:
         raise AuthError(
             f"You have not joined '{info.slug}'.",
             f"Open https://www.kaggle.com/competitions/{info.slug}, click 'Join Competition', accept the rules.",
+            id="auth.not_joined",
         )
     closed = UsageError(
-        "This competition has closed, so it takes no more submissions.", "Check the deadline on its page."
+        "This competition has closed, so it takes no more submissions.",
+        "Check the deadline on its page.",
+        id="submit.closed",
     )
     if info.submissions_disabled:
         raise closed
@@ -1064,6 +1068,7 @@ def _cap_error(total: int) -> LimitError:
     return LimitError(
         f"Lifetime cap reached: Kaggle allows this team no more submissions in this competition ({total} so far).",
         "Nothing to wait for: the cap does not reset. Choose your final picks with: ck picks",
+        id="limit.lifetime",
     )
 
 
@@ -1077,10 +1082,14 @@ def _limit_error(ctx: Context, slots: Slots) -> LimitError:
         return LimitError(
             f"Daily limit reached: {used} of {limit} submissions used today.",
             f"Wait for the reset at 00:00 UTC (in {h}h {m:02d}m). Check with: ck status",
+            id="limit.daily",
+            retry_after_s=left,
         )
     return LimitError(
         f"Only the reserved slots are left: {used} of {limit} used, reserve is {ctx.cfg.reserve}.",
         "Lower 'reserve' in ck.toml to use them, or wait for the reset at 00:00 UTC. Check with: ck status",
+        id="limit.reserve",
+        retry_after_s=left,
     )
 
 
@@ -1138,11 +1147,15 @@ def _waiting_error(state: str) -> UsageError:
             "that ck cannot match to it.",
             "Run: ck subs --sync and look at the submissions near that time. If one is yours, nothing more to do. "
             "If not, retry with --again.",
+            id="submit.unclear",
+            settle_with="ck subs --sync",
         )
     return UsageError(
         "An earlier run of this submission stopped before Kaggle confirmed it, and Kaggle does not list it yet.",
         "Run: ck subs --sync. If Kaggle still lists nothing new after 30 minutes, ck lets you retry by itself "
         "(or add --again to retry right now).",
+        id="submit.unclear",
+        settle_with="ck subs --sync",
     )
 
 
@@ -1256,13 +1269,16 @@ def check_notebook(ctx: Context, entry: queue_mod.Entry) -> dict:
     if run.status == "missing":
         problem = f"Kaggle has no version {entry.version} of the notebook {entry.kernel} (or it is not yours to see)."
         fix = f"Check the notebook name and the version number on {page} (Save Version makes a new one)."
+        nid = "notebook.missing"
     elif run.status in ("queued", "running"):
         problem = f"Version {target} is still {run.status}. Kaggle submits a saved version only after it finishes."
-        fix = f"Wait until it finishes ({page}), then submit again. `ck watch` can't see notebooks; check the page."
+        fix = f"Wait until it finishes ({page}), then submit again. `ck kernels` shows when it ends."
+        nid = "notebook.not_finished"
     elif run.status != "complete":
         why = f": {run.failure.strip()[:300]}" if run.failure else ""
         problem = f"Version {target} did not finish ({run.status}){why}."
         fix = "Fix the error, save a new version, and submit that version number."
+        nid = "notebook.failed"
     elif prof.inference_api:
         result["notes"].append(
             f"Version {target} finished. This competition scores through its own API, so there is no output file "
@@ -1276,10 +1292,11 @@ def check_notebook(ctx: Context, entry: queue_mod.Entry) -> dict:
             f"Make the notebook write {out_file} and save a new version, or pass -f with the name it writes "
             "(it must be the name the competition asks for)."
         )
+        nid = "notebook.no_output"
     else:
         result["notes"].append(f"Version {target} finished and wrote {out_file}.")
         return result
-    return {"ok": False, "problems": [problem], "notes": result["notes"], "fix": fix}
+    return {"ok": False, "problems": [problem], "notes": result["notes"], "fix": fix, "id": nid}
 
 
 def _key(ctx: Context, entry: queue_mod.Entry, again: bool = False) -> str:
@@ -1301,6 +1318,7 @@ def _require_allowed(ctx: Context) -> None:
         raise UsageError(
             "Submitting is turned off in ck.toml (allow_submit = false).",
             "Set allow_submit = true in ck.toml to let ck submit.",
+            id="submit.off",
         )
 
 
@@ -1329,7 +1347,11 @@ def submit(
     with _submit_lock(ctx, confirm):
         check = _prepare(ctx, entry, from_cli, allow_outside)
         if not check["ok"]:
-            raise UsageError("The pre-submit check failed: " + " ".join(check["problems"]), check["fix"] or "")
+            raise UsageError(
+                "The pre-submit check failed: " + " ".join(check["problems"]),
+                check["fix"] or "",
+                id=check.get("id", "file.check"),
+            )
         slots = _live_slots(ctx)
         plan = {
             "competition": ctx.cfg.competition,

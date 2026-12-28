@@ -31,7 +31,7 @@ Exit codes: 0 ok, 1 unexpected bug, 2 bad usage, 3 not logged in / not joined, 4
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message):  # plain message + exit code 2, no wall of usage text
-        raise UsageError(message, "Run: ck --help")
+        raise UsageError(message, "Run: ck --help", id="usage")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -202,7 +202,9 @@ def _init(args, adapter) -> int:
     root = Path(args.dir).resolve()
     cfg_path = root / "ck.toml"
     if cfg_path.exists() and not args.force:
-        raise UsageError("ck.toml already exists here.", "Edit it, or run: ck init " + slug + " --force")
+        raise UsageError(
+            "ck.toml already exists here.", "Edit it, or run: ck init " + slug + " --force", id="usage.exists"
+        )
     cfg = Config(competition=slug, root=root)
     ctx = core.Context(cfg, adapter or KaggleAdapter(), Store(":memory:"))  # nothing on disk until it worked
     try:
