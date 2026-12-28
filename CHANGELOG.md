@@ -2,6 +2,13 @@
 
 All notable changes. Versions follow SemVer. Store changes always ship a migration.
 
+## Unreleased
+
+- `ck log` can now filter the audit trail: `--by NAME` keeps only rows sent by that name, and `--since YYYY-MM-DD`
+  keeps only rows from that UTC date on. Both work with `--json` and say when nothing matches.
+- With `reserve` equal to the daily limit, `ck status` and the blocked `ck submit` plan now say plainly that the
+  reserve covers every slot and to lower it, instead of telling you to wait for a reset that won't help.
+
 ## 0.3.0 (2026-12-28)
 
 ck now watches everything around your submissions too: notebook runs, GPU/TPU quota and deadlines, on a timer if you
@@ -56,16 +63,12 @@ Fixes from a first-time user walkthrough.
   instructions when a client connects: start with `recap`, plan before `confirm=true`, don't edit `ck.toml`.
 - A failed `ck init` no longer leaves a `.ck/` folder behind, and the competition name is lowercased like Kaggle's
   URLs (`ck init Titanic` works and links the right page).
-- `ck log` can now filter the audit trail: `--by NAME` keeps only rows sent by that name, and `--since YYYY-MM-DD`
-  keeps only rows from that UTC date on. Both work with `--json` and say when nothing matches.
 - The leaderboard and the data file list are read page by page through kagglesdk, like submissions already were.
   The kaggle package's leaderboard call returned one page and printed "Next Page Token = ..." to stderr.
 - README: one short quick start that says to join the competition and accept its rules first, `python -m compkeeper`
   for Windows PCs that block `ck.exe` (also as an MCP config), and the duplicate sections are gone.
 - The MCP Registry entry has a title and a description that start with "Kaggle", and PyPI has more keywords, so
   searching for "kaggle" finds ck.
-- With `reserve` equal to the daily limit, `ck status` and the blocked `ck submit` plan now say plainly that the
-  reserve covers every slot and to lower it, instead of only reporting "0 slots".
 
 ## 0.2.0 (2026-12-28)
 

@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Mac once a week too, so a Mac-only break shows up even in a quiet week.
+  schedule:
+    - cron: "0 6 * * 1"
 permissions:
   contents: read
 # One run per branch or PR; a newer push replaces an older run that is still going.
@@ -13,12 +16,14 @@ jobs:
   test:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce on free accounts, and several open PRs at once used to queue
-        # Mac jobs until they were cancelled. PRs run one Mac job (newest Python); pushes to main
-        # run Mac on the oldest and newest Python plus the lowest and package jobs below.
+        # macOS runners are scarce on free accounts: Mac jobs often wait in the queue or never start,
+        # then hit the time limit with no step run. So PRs run Linux and Windows only, and pushes to
+        # main plus the weekly run add Mac (oldest and newest Python, lowest, package). A Mac job that
+        # fails is still shown in the run but does not turn the whole run red.
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
         python: ["3.11", "3.12", "3.13", "3.14"]
         exclude:
@@ -26,9 +31,6 @@ jobs:
             python: "3.12"
           - os: macos-latest
             python: "3.13"
-        include:
-          - os: macos-latest
-            python: "3.14"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,6 +47,7 @@ jobs:
   lowest:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -70,6 +73,7 @@ jobs:
   package:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
