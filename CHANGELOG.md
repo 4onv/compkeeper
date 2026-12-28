@@ -13,7 +13,8 @@ Fixes from a first-time user walkthrough.
   instructions when a client connects: start with `recap`, plan before `confirm=true`, don't edit `ck.toml`.
 - A failed `ck init` no longer leaves a `.ck/` folder behind, and the competition name is lowercased like Kaggle's
   URLs (`ck init Titanic` works and links the right page).
-- Kaggle's own "Next Page Token = ..." line no longer shows up on stderr.
+- The leaderboard and the data file list are read page by page through kagglesdk, like submissions already were.
+  The kaggle package's leaderboard call returned one page and printed "Next Page Token = ..." to stderr.
 - README: one short quick start that says to join the competition and accept its rules first, `python -m compkeeper`
   for Windows PCs that block `ck.exe` (also as an MCP config), and the duplicate sections are gone.
 - The MCP Registry entry has a title and a description that start with "Kaggle", and PyPI has more keywords, so

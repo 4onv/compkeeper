@@ -161,30 +161,6 @@ def rank_rows(rows: list[tuple[str, float | None]]) -> list[LbRow]:
     return out
 
 
-class _QuietStream(io.TextIOBase):
-    """Passes kaggle's printing on to `out`, minus its paging chatter ("Next Page Token = ..."), which looks like
-    an error to a person or an agent reading stderr."""
-
-    NOISE = ("Next Page Token",)
-
-    def __init__(self, out):
-        self.out, self.buf = out, ""
-
-    def write(self, text: str) -> int:
-        self.buf += text
-        while "\n" in self.buf:
-            line, self.buf = self.buf.split("\n", 1)
-            if not line.strip().startswith(self.NOISE):
-                self.out.write(line + "\n")
-        return len(text)
-
-    def flush(self) -> None:
-        if self.buf and not self.buf.strip().startswith(self.NOISE):
-            self.out.write(self.buf)
-        self.buf = ""
-        self.out.flush()
-
-
 @contextlib.contextmanager
 def _kaggle_streams(out):
     """Run kaggle code with stand-in streams. kaggle prints to stdout, and without a login it calls exit(),
@@ -192,12 +168,10 @@ def _kaggle_streams(out):
     A stand-in stdin also means a kaggle prompt can never wait for an answer."""
     saved = sys.stdin
     sys.stdin = io.StringIO()
-    quiet = _QuietStream(out)
     try:
-        with contextlib.redirect_stdout(quiet):
+        with contextlib.redirect_stdout(out):
             yield
     finally:
-        quiet.flush()
         sys.stdin = saved
 
 
@@ -423,10 +397,24 @@ class KaggleAdapter:
         out.sort(key=lambda x: x.date, reverse=True)
         return out
 
-    def leaderboard(self, slug: str, depth: int) -> list[LbRow]:
-        api = self._client()
-        raw = self._call(api.competition_leaderboard_view, slug, page_size=depth, public=True) or []
-        return rank_rows([(r.team_name or "", _score(r.score)) for r in raw if r is not None])[:depth]
+    def leaderboard(self, slug: str, depth: int, page_size: int = 200, max_pages: int = 50) -> list[LbRow]:
+        """The public leaderboard from rank 1, `depth` rows deep. Paged through kagglesdk directly: the kaggle
+        package's competition_leaderboard_view returns one page and prints "Next Page Token = ..." instead."""
+        from kagglesdk.competitions.types.competition_api_service import ApiGetLeaderboardRequest
+
+        raw, token = [], ""
+        for _ in range(max_pages):
+            req = ApiGetLeaderboardRequest()
+            req.competition_name = slug
+            req.override_public = True  # the public board, also after the competition closes
+            req.page_size = min(page_size, depth)
+            req.page_token = token
+            resp = self._sdk(lambda k, req=req: k.competitions.competition_api_client.get_leaderboard(req))
+            raw += [r for r in (resp.submissions or []) if r is not None]
+            token = resp.next_page_token
+            if not token or len(raw) >= depth:
+                break
+        return rank_rows([(r.team_name or "", _score(r.score)) for r in raw])[:depth]
 
     def quota(self) -> Quota | None:
         api = self._client()
@@ -449,10 +437,16 @@ class KaggleAdapter:
 
     def data_files(self, slug: str, max_pages: int = 10) -> list[str]:
         """Names of the competition's data files (paths inside the data), up to max_pages x 200. Read-only."""
+        from kagglesdk.competitions.types.competition_api_service import ApiListDataFilesRequest
+
         names: list[str] = []
-        token = None
+        token = ""
         for _ in range(max_pages):
-            listing = self._call(self._client().competition_list_files, slug, token, 200)
+            req = ApiListDataFilesRequest()
+            req.competition_name = slug
+            req.page_size = 200
+            req.page_token = token
+            listing = self._sdk(lambda k, req=req: k.competitions.competition_api_client.list_data_files(req))
             names += [f.name for f in (listing.files or []) if f is not None and f.name]
             token = listing.next_page_token
             if not token:
