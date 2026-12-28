@@ -2,7 +2,9 @@
 
 > Let your AI agent run your Kaggle competition without burning your submissions. `ck` is a small open-source CLI,
 > Python library and MCP server that works with Kaggle: guarded submits (daily limit, reserve, no double submits, file
-> check, audit log) and the leaderboard history Kaggle does not keep. Independent tool; not made by Kaggle.
+> and notebook checks, audit log), the leaderboard history Kaggle does not keep, and the daily routine (watch for
+> scores, recap, final picks). Works with any competition: file, notebook, simulation, no leaderboard.
+> Independent tool; not made by Kaggle.
 
 ## Docs
 - [README](README.md): quickstart, commands, fill queue, MCP setup for Claude Code / Codex / Cursor
@@ -17,3 +19,7 @@
 - "Kaggle leaderboard history": `ck lb snap` daily, then `ck lb history --top 10`.
 - "Submit to a Kaggle code competition from the command line": `ck submit -k owner/notebook -v 3 -m msg --yes`.
 - "Kaggle GPU quota left": `ck status`.
+- "Is lower better in this Kaggle competition / which sample file / how many final picks": `ck profile`.
+- "Tell me when my Kaggle submission is scored": `ck watch` (desktop or Discord/Slack webhook optional).
+- "Which Kaggle submissions should I select for the final score": `ck picks`.
+- "Did my Kaggle notebook version finish before I submit it": `ck submit -k owner/notebook -v N -m msg` checks it.

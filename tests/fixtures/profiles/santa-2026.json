@@ -1,0 +1,89 @@
+{
+ "slug": "santa-2026",
+ "about": "Public Kaggle competition metadata read on 2026-12-27 with read-only API calls: competition details, data file names, the first and last leaderboard rows, and the page sentences ck reads. Team names are replaced with team_NN (host rows that carry a file name are kept). Limits and submissions are invented in the shapes Kaggle returns; they are nobody's real submissions.",
+ "competition": {
+  "title": "Santa 2026 - The Elf Calculator",
+  "deadline": "2027-01-28T23:59:00Z",
+  "merger_deadline": "2027-01-21T23:59:00Z",
+  "entry_deadline": "2027-01-21T23:59:00Z",
+  "max_daily": 100,
+  "team_size": 5,
+  "metric": "Santa 2026 Metric",
+  "code_only": false,
+  "submissions_disabled": false,
+  "tags": [
+   "optimization",
+   "holidays and cultural events",
+   "competition metric",
+   "custom metric"
+  ]
+ },
+ "files": [
+  "practice_puzzles.csv",
+  "puzzles.csv",
+  "sample_submission.csv"
+ ],
+ "pages": {
+  "rules": "2. SUBMISSION LIMITS a. You may submit a maximum of 100 entries per day. b. You may select up to two (2) Final Submissions (as defined below) for judging.",
+  "Evaluation": "Your score is the total number of instructions across all 1,000 programs. **Lower is better.** There is no public/private leaderboard split."
+ },
+ "leaderboard": [
+  [
+   "team_01",
+   118143.0
+  ],
+  [
+   "team_02",
+   118144.0
+  ],
+  [
+   "team_03",
+   119117.0
+  ],
+  [
+   "team_04",
+   122609.0
+  ],
+  [
+   "team_05",
+   122614.0
+  ]
+ ],
+ "now": "2026-12-27T12:00:00Z",
+ "limits": {
+  "used_today": 12,
+  "remaining_now": 88
+ },
+ "submissions": [
+  {
+   "ref": 9301,
+   "date": "2026-12-27T08:00:00Z",
+   "description": "greedy",
+   "file_name": "submission.csv",
+   "status": "complete",
+   "public_score": 131072.0,
+   "private_score": null,
+   "error": ""
+  },
+  {
+   "ref": 9302,
+   "date": "2026-12-27T09:00:00Z",
+   "description": "beam 4",
+   "file_name": "submission.csv",
+   "status": "complete",
+   "public_score": 125410.0,
+   "private_score": null,
+   "error": ""
+  }
+ ],
+ "expect": {
+  "kind": "file",
+  "direction": "lower",
+  "picks": 2,
+  "sample": "sample_submission.csv",
+  "daily_limit": 100,
+  "source": {
+   "direction": "page"
+  }
+ }
+}

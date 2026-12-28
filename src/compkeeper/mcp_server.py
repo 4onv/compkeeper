@@ -37,6 +37,7 @@ def _server_class():
 # Each MCP tool and the `ck` command it matches. Same core function, same guards, same JSON.
 CLI_COMMAND = {
     "status": "status",
+    "profile": "profile",
     "subs": "subs",
     "lb_snap": "lb snap",
     "lb_history": "lb history",
@@ -44,6 +45,9 @@ CLI_COMMAND = {
     "fill_plan": "fill",
     "submit": "submit",
     "log": "log",
+    "watch": "watch",  # the tool is `ck watch --once`: one check, no waiting
+    "recap": "recap",
+    "picks": "picks",
 }
 
 # Hints for MCP clients, per tool: (title, read_only, talks_to_kaggle).
@@ -51,6 +55,7 @@ CLI_COMMAND = {
 # No tool deletes anything, and submit is idempotent: the same content is never sent twice.
 HINTS = {
     "status": ("Submission budget today", True, True),
+    "profile": ("Competition rules and settings", True, True),
     "subs": ("List submissions and scores", True, True),
     "lb_snap": ("Save a leaderboard snapshot", False, True),
     "lb_history": ("Rank and score over time", True, False),
@@ -58,7 +63,11 @@ HINTS = {
     "fill_plan": ("Preview the fill queue", True, True),
     "submit": ("Submit safely (plan, then confirm)", False, True),
     "log": ("Audit log of submits", True, False),
+    "watch": ("Check for new results", False, True),
+    "recap": ("Daily summary", False, True),
+    "picks": ("Suggest final picks", True, True),
 }
+NOT_IDEMPOTENT = {"lb_snap", "watch", "recap"}  # each call adds to the local history (and may report new things)
 
 RETURNS = (
     'Returns JSON: {"schema": "ck/1", "ok": true, "command": ..., ...fields}. '
@@ -101,6 +110,31 @@ def build_tools(root: Path, adapter=None) -> dict:
         Example: status() -> {"slots_usable_now": 2, "reset_utc": "2026-12-28T00:00:00Z", ...}"""
         return run("status", core.status)
 
+    def profile(
+        refresh: Annotated[
+            bool,
+            Field(
+                description="true: read the competition's details, pages, data file list and leaderboard from "
+                "Kaggle again (read-only). false (default): use what ck saved at `ck init` (re-read weekly)."
+            ),
+        ] = False,
+    ) -> dict:
+        """What kind of competition this is and what its rules are, as ck detected them. Reads only.
+
+        Use it when you start working on a competition, before planning submissions, because every
+        competition differs: file upload, notebook (code competition), simulation (agents ranked by
+        rating) or no leaderboard; higher or lower scores better; how many final picks; which sample
+        file and file types are accepted; the notebook output file and run-time limits; deadlines.
+        Each value in profile.source says where it came from (ck.toml, api, page, leaderboard, default).
+        A person corrects a wrong value in the [profile] table of ck.toml; agents should tell the person
+        instead of editing ck.toml. profile.notes lists anything ck could not tell.
+        Fields: profile (kind, direction, metric, daily_limit, lifetime_cap, picks, team_size, final_deadline,
+        merger_deadline, entry_deadline, late_submissions, sample, file_types, output_file, inference_api,
+        runtime_limit_min, internet, gpu, score_kind, source, notes), output_file_sent, overrides.
+        {RETURNS}
+        Example: profile() -> {"profile": {"kind": "file", "direction": "lower", "picks": 2, ...}}"""
+        return run("profile", lambda c: core.profile(c, refresh))
+
     def subs(
         sync: Annotated[
             bool,
@@ -114,8 +148,10 @@ def build_tools(root: Path, adapter=None) -> dict:
         """List your recent Kaggle submissions with their status and scores, newest first. Reads Kaggle only.
 
         Use it to see how a submission scored, or with sync=true after a submit that timed out.
-        Each item: ref, date_utc, description, file, status (pending/complete/error), public_score,
-        private_score, error. Also: total, new_events (scores recorded by sync), reconciled.
+        Each item: ref, date_utc, description, file, status (pending/complete/error), outcome (pending, scored,
+        failed, replaced = replaced by the private rerun, done = finished with no score), public_score,
+        private_score, error. Also: total, direction, best (best public score so far, by the competition's
+        direction; null if the direction is unknown), new_events (scores recorded by sync), reconciled.
         {RETURNS}
         Example: subs(limit=5)"""
         return run("subs", lambda c: core.subs(c, sync, limit))
@@ -253,7 +289,64 @@ def build_tools(root: Path, adapter=None) -> dict:
         Example: log(limit=10)"""
         return run("log", lambda c: core.log(c, limit))
 
-    tools = (status, subs, lb_snap, lb_history, check_submission, fill_plan, submit, log)
+    def watch() -> dict:
+        """Check once whether any of your submissions finished since the last check, and what happened.
+
+        Use it after a submit, instead of polling subs: call it again later (every few minutes for files,
+        every 10 to 30 minutes for notebooks) until pending is 0. It never waits and never notifies anyone;
+        desktop and webhook messages are only for the `ck watch` command. Reads Kaggle; writes only the
+        local history (so each result is reported once). The very first call only remembers what had
+        already finished (first_check true, events empty).
+        Fields: events (each: ref, description, outcome = scored / failed / replaced / done, public_score,
+        private_score, error, new_best, text = one plain sentence to show the person), pending,
+        pending_submissions, checks, first_check, stopped.
+        {RETURNS}
+        Example: watch() -> {"events": [{"outcome": "scored", "public_score": 0.81, "new_best": true,
+        "text": "Scored: 'lgbm v3' public 0.81 (your new best; higher is better)"}], "pending": 0}"""
+        return run("watch", lambda c: core.watch(c, once=True))
+
+    def recap(
+        snap: Annotated[
+            bool,
+            Field(
+                description="true (default): also save a leaderboard snapshot so the rank is current. false: use "
+                "the last saved snapshot (no leaderboard read)."
+            ),
+        ] = True,
+    ) -> dict:
+        """The day on one screen: slots used and usable, new results since the last recap, best so far,
+        rank change, and deadline countdown.
+
+        Use it at the start of a session or once a day to decide what to do next. Reads Kaggle; writes only
+        the local history (a snapshot if snap=true, and a note of this recap so the next one shows only
+        what is new). The first recap covers the last 24 hours.
+        Fields: used_today, daily_limit, reserve, slots_usable_now, seconds_to_reset, pending, new_results
+        (submissions like in subs), direction, best, rank, rank_change (positive = moved up), rank_taken_utc,
+        deadlines (name, utc, seconds_left), notes, first_recap, since_utc.
+        {RETURNS}
+        Example: recap() -> {"slots_usable_now": 3, "new_results": [...], "rank": 41, "rank_change": 5,
+        "deadlines": [{"name": "Final", "seconds_left": 604800}]}"""
+        return run("recap", lambda c: core.recap(c, snap))
+
+    def picks() -> dict:
+        """Suggest which submissions to choose for the final (private leaderboard) score. Reads only.
+
+        Use it in the last days of a competition. The best is judged by the mean of repeat reads (the same
+        file or notebook version scored more than once), with the spread shown; the hedge is the
+        near-best submission whose predictions disagree most with the best. Kaggle has no API to choose
+        final submissions: give the person how_to_select and the suggested descriptions and dates; never
+        claim the picks were made. Needs the score direction (see profile); if it is unknown the error's fix
+        says how the person sets it.
+        Fields: picks_allowed, direction, suggested (each: ref, description, date_utc, mean, reads, spread,
+        why, selected_now), noise_band, selected_now (refs chosen on Kaggle now), already_selected,
+        groups (top 10 by mean), how_to_select, note.
+        {RETURNS}
+        Example: picks() -> {"suggested": [{"description": "blend v7", "mean": 0.912, "reads": 3,
+        "why": "best mean score over 3 reads"}, {"description": "catboost v2", "why": "near the best and its
+        predictions differ most (difference 0.041)"}], "how_to_select": "Open https://..."}"""
+        return run("picks", lambda c: core.picks(c))
+
+    tools = (status, profile, subs, lb_snap, lb_history, check_submission, fill_plan, submit, log, watch, recap, picks)
     for fn in tools:
         fn.__doc__ = inspect.cleandoc(fn.__doc__).replace("{RETURNS}", RETURNS)
     return {f.__name__: f for f in tools}
@@ -270,7 +363,7 @@ def build_server(root: Path, adapter=None):
             title=title,
             readOnlyHint=read_only,
             destructiveHint=False,
-            idempotentHint=name != "lb_snap",
+            idempotentHint=name not in NOT_IDEMPOTENT,
             openWorldHint=kaggle,
         )
         server.tool(title=title, annotations=hints)(fn)

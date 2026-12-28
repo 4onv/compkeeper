@@ -72,7 +72,14 @@ def _m2(db: sqlite3.Connection) -> None:
     db.execute("ALTER TABLE submit_keys ADD COLUMN target TEXT")  # what was sent, for `ck log`
 
 
-MIGRATIONS = [_m1, _m2]  # index + 1 == schema version. Never edit one that has shipped; append a new one.
+def _m3(db: sqlite3.Connection) -> None:
+    # The facts the competition profile is built from (see profile.py), one row per competition.
+    db.execute(
+        "CREATE TABLE profile_facts (competition TEXT PRIMARY KEY, taken_utc TEXT NOT NULL, facts TEXT NOT NULL)"
+    )
+
+
+MIGRATIONS = [_m1, _m2, _m3]  # index + 1 == schema version. Never edit one that has shipped; append a new one.
 
 
 class Store:
@@ -130,6 +137,18 @@ class Store:
         sql = "SELECT * FROM events" + (" WHERE kind=?" if kind else "") + " ORDER BY id"
         rows = self.db.execute(sql, (kind,) if kind else ()).fetchall()
         return [{**dict(r), "data": json.loads(r["data"])} for r in rows]
+
+    # -- competition profile facts -----------------------------------------
+    def get_facts(self, competition: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM profile_facts WHERE competition=?", (competition,)).fetchone()
+        return {**json.loads(row["facts"]), "taken_utc": row["taken_utc"]} if row else None
+
+    def put_facts(self, competition: str, taken_utc: str, facts: dict) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO profile_facts (competition, taken_utc, facts) VALUES (?,?,?)",
+                (competition, taken_utc, json.dumps(facts, sort_keys=True)),
+            )
 
     # -- idempotency ledger -----------------------------------------------
     def key_state(self, key: str) -> sqlite3.Row | None:

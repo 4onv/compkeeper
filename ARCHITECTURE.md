@@ -1,6 +1,6 @@
 # How compkeeper is built
 
-compkeeper is about 2,600 lines of plain Python. There are three front ends (the `ck` command, the MCP server and
+compkeeper is about 4,500 lines of plain Python. There are three front ends (the `ck` command, the MCP server and
 `import compkeeper`), one layer of logic and guards, and one module that talks to Kaggle. If you read `core.py` and
 `adapter.py` you've read the parts that matter.
 
@@ -9,8 +9,8 @@ compkeeper is about 2,600 lines of plain Python. There are three front ends (the
         \                  |                          /
          `------------  core.py  --------------------'      the commands and every guard
                      /     |      \
-            adapter.py  store.py  lock.py, queue.py, config.py
-          (only door    (.ck/state.db,
+            adapter.py  store.py  profile.py, fileshape.py, notify.py,
+          (only door    (.ck/state.db,  lock.py, queue.py, config.py
            to Kaggle)    migrations)
 ```
 
@@ -25,6 +25,9 @@ compkeeper is about 2,600 lines of plain Python. There are three front ends (the
 | `store.py` | The SQLite file `.ck/state.db`: leaderboard and quota snapshots, an append-only event log, and `submit_keys`, the ledger that stops double submits. Schema changes are numbered migrations. |
 | `lock.py` | A cross-process file lock (`.ck/submit.lock`) so only one ck can check, claim and send at a time. Standard library only, works on Windows, macOS and Linux. |
 | `queue.py` | Parses the `ck fill` queue file. |
+| `profile.py` | What differs between competitions. Pure functions: the facts ck read from Kaggle (details, pages, file list, leaderboard) plus the `[profile]` table of `ck.toml` go in, a `Profile` (kind, direction, picks, sample, file types, output file, deadlines, and a source for each) comes out. `Context.profile()` caches the facts in the store and re-reads them weekly. |
+| `fileshape.py` | Reads the columns and row count of CSV, zipped or gzipped CSV and Parquet files (a small Parquet footer reader, no pyarrow), and compares two prediction files for `ck picks`. |
+| `notify.py` | Desktop notifications for `ck watch`, with what the system already has. Best effort; never fails a command. |
 | `config.py` | Reads `ck.toml`, found by walking up from `--dir` (or the current folder). |
 | `render.py` | Turns result dicts into the text people read. `--json` skips it and prints the dict. |
 | `errors.py` | `CkError` and its kinds. Each maps to an exit code and carries a `fix`. |
@@ -40,9 +43,11 @@ same path, `core.submit()`:
 2. **Read-only switch.** With `allow_submit = false` in `ck.toml`, stop here.
 3. **Take the lock** (`.ck/submit.lock`). A second ck waits, then gives up with a clear message.
 4. **Check the file** (`check_file`): it exists, isn't empty, is inside the project folder (people can pass
-   `--allow-outside`, agents never can), isn't a Kaggle credentials file, and matches the sample submission's type,
-   columns and row count.
-5. **Count the slots** live from Kaggle (`_live_slots`): used today, the daily limit, minus `reserve`.
+   `--allow-outside`, agents never can), isn't a Kaggle credentials file, has a type the profile allows, and matches
+   the sample submission's columns and row count. For a notebook, `check_notebook` asks Kaggle whether that version
+   finished and wrote the output file.
+5. **Count the slots** live from Kaggle (`_live_slots`): used today, the daily limit, minus `reserve`. After the
+   deadline, only while Kaggle still takes submissions, and the plan is marked late.
 6. **Work out the key** (`_key`): competition plus what is sent (a hash of the file's contents, or notebook +
    version + output file). Plus the UTC day for `daily` queue lines, plus a random part for `--again`.
 7. **Without `--yes` / `confirm=true`**, return the plan and stop. Nothing has been sent.
@@ -61,7 +66,10 @@ same path, `core.submit()`:
 These are what make it safe to let an agent submit. Each has tests; [SAFETY.md](SAFETY.md) lists them.
 
 - **One door to Kaggle.** Only `adapter.py` imports `kaggle` or does network I/O (`tests/test_safety.py` checks it).
-  ck never opens credential files; the `kaggle` package does the login.
+  The one other network call, the opt-in `post_webhook` for `ck watch`, lives there too. ck never opens credential
+  files; the `kaggle` package does the login.
+- **No competition is special.** Never hard-code a score direction, a sample file name, a file type or a pick count:
+  read them from `ctx.profile()`. When ck can't tell, it says so (`direction = "unknown"`) instead of guessing.
 - **Never double-submit.** Every send goes through `_send` with a key from `_key`. A write is never retried unless
   Kaggle clearly refused it. An unclear outcome stays `pending` until it's matched against Kaggle's list.
 - **Live limits.** The used count is re-read from Kaggle right before each send, and `reserve` slots are never used.
@@ -96,9 +104,10 @@ Take `log` as the model; it's small.
 The guards in `core.py` only see the `Adapter` interface, so another platform, or a different way of reaching Kaggle,
 is a new adapter class.
 
-1. In `adapter.py`, read the `Adapter` protocol: `comp_info`, `limits`, `submissions`, `leaderboard`, `quota`,
-   `sample`, `sample_extension`, `submit_file`, `submit_code`. Each returns the small dataclasses at the top of the
-   file (`CompInfo`, `Limits`, `Submission`, `LbRow`, `Sample`, `Quota`).
+1. In `adapter.py`, read the `Adapter` protocol: `comp_info`, `notebook_run`, `limits`, `submissions`, `selected`,
+   `leaderboard`, `quota`, `data_files`, `pages`, `sample`, `submit_file`, `submit_code`. Each returns the small
+   dataclasses at the top of the file (`CompInfo`, `NotebookRun`, `Limits`, `Submission`, `LbRow`, `Sample`,
+   `Quota`).
 2. Write a class with those methods. Return `None` for things the platform doesn't have (for example `quota`).
 3. Turn every failure into a `CkError`. For submits this matters most: raise `ApiError(..., definite=True)` only when
    you know the platform did not accept it. Anything unclear must stay `definite=False`, so ck checks before retrying.

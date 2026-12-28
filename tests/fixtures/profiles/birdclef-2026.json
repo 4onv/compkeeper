@@ -1,0 +1,143 @@
+{
+ "slug": "birdclef-2026",
+ "about": "Public Kaggle competition metadata read on 2026-12-27 with read-only API calls: competition details, data file names, the first and last leaderboard rows, and the page sentences ck reads. Team names are replaced with team_NN (host rows that carry a file name are kept). Limits and submissions are invented in the shapes Kaggle returns; they are nobody's real submissions.",
+ "competition": {
+  "title": "BirdCLEF+ 2026",
+  "deadline": "2026-06-03T23:59:00Z",
+  "merger_deadline": "2026-05-27T23:59:00Z",
+  "entry_deadline": "2026-05-27T23:59:00Z",
+  "max_daily": 5,
+  "team_size": 5,
+  "metric": "Birdclef ROC AUC",
+  "code_only": true,
+  "submissions_disabled": false,
+  "tags": [
+   "earth and nature",
+   "animals",
+   "multilabel classification",
+   "audio event classification",
+   "custom metric"
+  ]
+ },
+ "files": [
+  "recording_location.txt",
+  "sample_submission.csv",
+  "taxonomy.csv",
+  "test_soundscapes/readme.txt",
+  "train.csv",
+  "train_audio/1161364/iNat1114648.ogg",
+  "train_audio/1161364/iNat1216197.ogg",
+  "train_audio/1161364/iNat1264238.ogg",
+  "train_audio/1161364/iNat547199.ogg",
+  "train_audio/1161364/iNat556514.ogg",
+  "train_audio/1161364/iNat810195.ogg",
+  "train_audio/1161364/iNat818781.ogg",
+  "train_audio/1161364/iNat840159.ogg",
+  "train_audio/1161364/iNat842139.ogg",
+  "train_audio/1161364/iNat868369.ogg",
+  "train_audio/1161364/iNat869958.ogg",
+  "train_audio/116570/iNat1460166.ogg",
+  "train_audio/1176823/iNat1269019.ogg",
+  "train_audio/1176823/iNat145706.ogg",
+  "train_audio/1176823/iNat1641731.ogg",
+  "train_audio/1176823/iNat1708543.ogg",
+  "train_audio/1176823/iNat188986.ogg",
+  "train_audio/1176823/iNat389418.ogg",
+  "train_audio/1176823/iNat730318.ogg",
+  "train_audio/1176823/iNat730319.ogg",
+  "train_audio/1176823/iNat819936.ogg",
+  "train_audio/1176823/iNat829107.ogg",
+  "train_audio/1176823/iNat845830.ogg",
+  "train_audio/1176823/iNat936019.ogg",
+  "train_audio/1595929/XC999239.ogg",
+  "train_audio/1595929/iNat1242529.ogg",
+  "train_audio/1595929/iNat1242532.ogg",
+  "train_audio/1595929/iNat1308166.ogg",
+  "train_audio/1595929/iNat1679888.ogg",
+  "train_audio/209233/iNat1545859.ogg",
+  "train_audio/209233/iNat864998.ogg",
+  "train_audio/22930/XC940773.ogg",
+  "train_audio/22930/iNat1248662.ogg",
+  "train_audio/22930/iNat317238.ogg",
+  "train_audio/22930/iNat330099.ogg"
+ ],
+ "pages": {
+  "rules": "2. SUBMISSION LIMITS a. You may submit a maximum of five (5) Submissions per day. b. You may select up to two (2) Final Submissions for judging.",
+  "Timeline": "May 27, 2026 - Team Merger Deadline. June 3, 2026 - Final Submission Deadline.",
+  "Code Requirements": "This is a Code Competition Submissions to this competition must be made through Notebooks. For the \"Submit\" button to be active after a commit, the following conditions must be met: - CPU Notebook <= 90 minutes run-time - GPU Notebook submissions are disabled. You can technically submit but will only have 1 minute of runtime. - Internet access disabled - Freely & publicly available external data is allowed, including pre-trained models - Submission file must be named submission.csv Please see the Code Competition FAQ for more information on how to submit."
+ },
+ "leaderboard": [
+  [
+   "team_01",
+   0.96574
+  ],
+  [
+   "team_02",
+   0.96013
+  ],
+  [
+   "team_03",
+   0.95992
+  ],
+  [
+   "team_04",
+   0.94547
+  ],
+  [
+   "team_05",
+   0.94547
+  ]
+ ],
+ "now": "2026-12-27T12:00:00Z",
+ "limits": {
+  "used_today": 0,
+  "remaining_now": 100
+ },
+ "submissions": [
+  {
+   "ref": 9501,
+   "date": "2026-03-02T10:00:00Z",
+   "description": "effnet b0",
+   "file_name": "submission.csv",
+   "status": "complete",
+   "public_score": 0.712,
+   "private_score": 0.701,
+   "error": ""
+  },
+  {
+   "ref": 9502,
+   "date": "2026-03-01T10:00:00Z",
+   "description": "effnet b1",
+   "file_name": "submission.csv",
+   "status": "complete",
+   "public_score": null,
+   "private_score": null,
+   "error": "Your notebook hit an unhandled error while rerunning your code."
+  },
+  {
+   "ref": 9503,
+   "date": "2026-02-28T10:00:00Z",
+   "description": "ensemble 5",
+   "file_name": "submission.csv",
+   "status": "complete",
+   "public_score": null,
+   "private_score": null,
+   "error": "Your submission notebook exceeded the allowed runtime."
+  }
+ ],
+ "expect": {
+  "kind": "notebook",
+  "direction": "higher",
+  "picks": 2,
+  "output_file": "submission.csv",
+  "late_submissions": true,
+  "runtime_limit_min": {
+   "cpu": 90
+  },
+  "gpu": false,
+  "internet": false,
+  "source": {
+   "output_file": "page"
+  }
+ }
+}

@@ -86,7 +86,9 @@ def _listed_tools():
 
 def test_every_tool_and_parameter_is_documented_for_agents():
     tools = _listed_tools()
-    assert len(tools) == 8
+    from compkeeper.mcp_server import CLI_COMMAND
+
+    assert len(tools) == len(CLI_COMMAND)
     for t in tools:
         doc = t["description"] or ""
         assert len(doc) > 150 and "Example:" in doc and '"schema": "ck/1"' in doc, t["name"]
@@ -96,7 +98,9 @@ def test_every_tool_and_parameter_is_documented_for_agents():
     by_name = {t["name"]: t for t in tools}
     assert by_name["submit"]["annotations"]["readOnlyHint"] is False
     assert "confirm=true" in by_name["submit"]["description"] and "reserve" in by_name["submit"]["description"]
-    assert all(by_name[n]["annotations"]["readOnlyHint"] for n in ("status", "subs", "lb_history", "log"))
+    read_only = ("status", "profile", "subs", "lb_history", "log", "picks")
+    assert all(by_name[n]["annotations"]["readOnlyHint"] for n in read_only)
+    assert not any(by_name[n]["annotations"]["idempotentHint"] for n in ("lb_snap", "watch", "recap"))
 
 
 def test_every_mcp_tool_matches_a_cli_command():
@@ -107,3 +111,19 @@ def test_every_mcp_tool_matches_a_cli_command():
     tools = build_tools(Path("."), FakeAdapter())
     assert set(tools) == set(CLI_COMMAND) == set(HINTS)
     assert set(CLI_COMMAND.values()) <= set(COMMANDS)
+
+
+def test_mcp_watch_recap_and_picks_answer_like_the_cli(env):
+    env.fake.metric = "AUC"
+    tools = build_tools(env.root, env.fake)
+    assert tools["watch"]()["first_check"]
+    tools["submit"](message="first", file=env.csv(), confirm=True)
+    sub = env.fake._subs[-1]
+    assert tools["watch"]()["pending"] == 1
+    sub.status, sub.public_score = "complete", 0.8
+    events = tools["watch"]()["events"]
+    assert events[0]["text"].startswith("Scored: 'first' public 0.8") and env.fake.sent == [env.fake.sent[0]]
+    recap = tools["recap"](snap=False)
+    assert recap["ok"] and recap["best"]["public_score"] == 0.8
+    picks = tools["picks"]()
+    assert picks["suggested"][0]["description"] == "first" and "Use for Final Score" in picks["how_to_select"]

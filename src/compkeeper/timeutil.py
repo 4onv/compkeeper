@@ -57,3 +57,12 @@ def human_delta(seconds: float) -> str:
     h, rem = divmod(seconds, 3600)
     m = rem // 60
     return f"{h}h {m:02d}m"
+
+
+def countdown(seconds: float) -> str:
+    """'3d 04h' for long waits, '5h 07m' for short ones."""
+    seconds = max(0, int(seconds))
+    if seconds >= 2 * 86400:
+        d, rem = divmod(seconds, 86400)
+        return f"{d}d {rem // 3600:02d}h"
+    return human_delta(seconds)

@@ -11,19 +11,19 @@ endorsed by Kaggle.
 from __future__ import annotations
 
 import contextlib
-import csv
 import io
 import re
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
 from .errors import ApiError, AuthError, UsageError
-from .timeutil import as_utc, utc_day, utcnow
+from .fileshape import Sample, read_csv_shape, read_shape  # noqa: F401  (Sample and read_csv_shape are re-exported)
+from .timeutil import as_utc, parse_iso, utc_day, utcnow
 
 MIN_KAGGLE_VERSION = "2.2.6"  # first release with submission limits, quota and the leaderboard `public` flag
 ISSUES = "https://github.com/James-Liebel/compkeeper/issues"
@@ -58,10 +58,16 @@ def _check_kaggle_version(version_of=None) -> None:
 class CompInfo:
     slug: str
     title: str
-    deadline: datetime | None
+    deadline: datetime | None  # final submission deadline
     max_daily: int  # 0 if Kaggle did not say
     joined: bool
     code_only: bool = False  # code competition: submit a notebook, not a file
+    submissions_disabled: bool = False  # Kaggle takes no more submissions (after the close, unless late ones are on)
+    merger_deadline: datetime | None = None
+    entry_deadline: datetime | None = None
+    metric: str = ""  # evaluation metric name; empty for competitions without a leaderboard
+    team_size: int = 0  # 0 if Kaggle did not say
+    tags: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -69,6 +75,8 @@ class Limits:
     used_today: int
     limit: int  # daily limit
     remaining_now: int  # what Kaggle says you can still send right now
+    total: int = 0  # submissions so far, all days
+    limited_by_total: bool = False  # Kaggle's lifetime cap is what stops you now
 
 
 @dataclass
@@ -92,15 +100,6 @@ class LbRow:
 
 
 @dataclass
-class Sample:
-    """The competition's sample_submission.csv: column names and number of rows."""
-
-    columns: list[str]
-    n_rows: int
-    ext: str = ".csv"  # file type of the sample; submissions must use the same type
-
-
-@dataclass
 class Quota:
     gpu_used_h: float
     gpu_total_h: float
@@ -109,14 +108,26 @@ class Quota:
     refresh: datetime | None
 
 
+@dataclass
+class NotebookRun:
+    """One saved version of a notebook, as Kaggle reports it."""
+
+    status: str  # complete | running | queued | error | cancelled | missing (no such version)
+    failure: str = ""  # Kaggle's failure message, if any
+    output_files: list[str] = field(default_factory=list)
+
+
 class Adapter(Protocol):
     def comp_info(self, slug: str) -> CompInfo: ...
+    def notebook_run(self, kernel: str, version: int) -> NotebookRun | None: ...
     def limits(self, slug: str) -> Limits: ...
-    def submissions(self, slug: str) -> list[Submission]: ...
+    def submissions(self, slug: str, all_pages: bool = False) -> list[Submission]: ...
+    def selected(self, slug: str) -> list[int]: ...
     def leaderboard(self, slug: str, depth: int) -> list[LbRow]: ...
     def quota(self) -> Quota | None: ...
-    def sample(self, slug: str) -> Sample | None: ...
-    def sample_extension(self, slug: str) -> str | None: ...
+    def data_files(self, slug: str) -> list[str]: ...
+    def pages(self, slug: str) -> dict[str, str]: ...
+    def sample(self, slug: str, name: str) -> Sample | None: ...
     def submit_file(self, slug: str, path: str, message: str) -> int | None: ...
     def submit_code(self, slug: str, kernel: str, version: int, file_name: str, message: str) -> int | None: ...
 
@@ -126,17 +137,6 @@ def _score(text) -> float | None:
         return float(text)
     except (TypeError, ValueError):
         return None
-
-
-def read_csv_shape(path: Path) -> Sample | None:
-    """Header columns and data-row count of a CSV file (None if empty)."""
-    csv.field_size_limit(2**31 - 1)  # allow very long cells
-    with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:
-        reader = csv.reader(f)
-        header = next(reader, None)
-        if not header:
-            return None
-        return Sample([h.strip() for h in header], sum(1 for row in reader if row))
 
 
 def rank_rows(rows: list[tuple[str, float | None]]) -> list[LbRow]:
@@ -236,22 +236,47 @@ class KaggleAdapter:
         raise ApiError("Kaggle did not answer.", "Try again in a minute.")  # pragma: no cover
 
     # -- reads ------------------------------------------------------------
-    def comp_info(self, slug: str) -> CompInfo:
+    def _sdk(self, fn):
+        """Run fn(kaggle_client) through _call: the same spacing, retries and error messages as other reads."""
         api = self._client()
-        resp = self._call(api.competitions_list, search=slug, group="all", category="all", page_size=20)
-        for c in (resp.competitions if resp else None) or []:
-            if (c.ref or "").rstrip("/").split("/")[-1] == slug:
-                return CompInfo(
-                    slug=slug,
-                    title=c.title or slug,
-                    deadline=as_utc(c.deadline) if c.deadline else None,
-                    max_daily=int(c.max_daily_submissions or 0),
-                    joined=bool(c.user_has_entered),
-                    code_only=bool(c.is_kernels_submissions_only),
-                )
-        raise UsageError(
-            f"Kaggle has no competition called '{slug}'.",
-            "Check the name in the competition URL (kaggle.com/competitions/<name>).",
+
+        def run():
+            with api.build_kaggle_client() as kaggle:
+                return fn(kaggle)
+
+        return self._call(run)
+
+    def comp_info(self, slug: str) -> CompInfo:
+        from kagglesdk.competitions.types.competition_api_service import ApiGetCompetitionRequest
+
+        req = ApiGetCompetitionRequest()
+        req.competition_name = slug
+        try:
+            c = self._sdk(lambda k: k.competitions.competition_api_client.get_competition(req))
+        except ApiError as e:
+            if e.status == 404:
+                raise UsageError(
+                    f"Kaggle has no competition called '{slug}'.",
+                    "Check the name in the competition URL (kaggle.com/competitions/<name>).",
+                ) from e
+            raise
+
+        def when(x):
+            return as_utc(x) if x else None
+
+        return CompInfo(
+            slug=slug,
+            title=c.title or slug,
+            deadline=when(c.deadline),
+            max_daily=int(c.max_daily_submissions or 0),
+            joined=bool(c.user_has_entered),
+            code_only=bool(c.is_kernels_submissions_only),
+            submissions_disabled=bool(c.submissions_disabled),
+            merger_deadline=when(c.merger_deadline),
+            entry_deadline=when(c.new_entrant_deadline),
+            metric=c.evaluation_metric or "",
+            team_size=int(c.max_team_size or 0),
+            tags=[t.name for t in (c.tags or []) if t is not None and t.name],
         )
 
     def limits(self, slug: str) -> Limits:
@@ -259,15 +284,76 @@ class KaggleAdapter:
         lim = self._call(api.competition_get_submission_limits, slug)
         info = self.comp_info(slug)
         limit = info.max_daily or (lim.num_today + lim.num_allowed_now)
-        return Limits(int(lim.num_today), int(limit), int(lim.num_allowed_now))
+        return Limits(
+            int(lim.num_today),
+            int(limit),
+            int(lim.num_allowed_now),
+            int(lim.num_total or 0),
+            bool(lim.limited_by_total),
+        )
 
-    def submissions(self, slug: str) -> list[Submission]:
-        api = self._client()
-        raw = self._call(api.competition_submissions, slug, page_size=100) or []
+    def _submission_pages(self, slug: str, all_pages: bool, group=None, max_pages: int = 50):
+        """Raw submissions, newest first: one page of 100, or every page (up to 5,000)."""
+        from kagglesdk.competitions.types.competition_api_service import ApiListSubmissionsRequest
+        from kagglesdk.competitions.types.competition_enums import SubmissionGroup
+
+        out, token = [], ""
+        for _ in range(max_pages if all_pages else 1):
+            req = ApiListSubmissionsRequest()
+            req.competition_name = slug
+            req.group = group or SubmissionGroup.SUBMISSION_GROUP_ALL
+            req.page_size = 100
+            req.page_token = token
+            resp = self._sdk(lambda k, req=req: k.competitions.competition_api_client.list_submissions(req))
+            out += [s for s in (resp.submissions or []) if s is not None]
+            token = resp.next_page_token
+            if not token:
+                break
+        return out
+
+    def notebook_run(self, kernel: str, version: int) -> NotebookRun | None:
+        """Did version N of owner/notebook finish, and what files did it write? (read-only)"""
+        from kagglesdk.kernels.types.kernels_api_service import (
+            ApiGetKernelSessionStatusRequest,
+            ApiListKernelSessionOutputRequest,
+        )
+
+        owner, slug = kernel.split("/", 1)
+        req = ApiGetKernelSessionStatusRequest()
+        req.user_name, req.kernel_slug, req.version_label = owner, slug, f"v{version}"
+        try:
+            st = self._sdk(lambda k: k.kernels.kernels_api_client.get_kernel_session_status(req))
+        except ApiError as e:
+            if e.status == 404:
+                return NotebookRun("missing")
+            raise
+        name = getattr(st.status, "name", str(st.status)).lower()
+        status = {"cancel_requested": "cancelled", "cancel_acknowledged": "cancelled", "new_script": "queued"}.get(
+            name, name
+        )
+        run = NotebookRun(status, st.failure_message or "")
+        if status != "complete":
+            return run
+        token = ""
+        for _ in range(10):  # output pages
+            out = ApiListKernelSessionOutputRequest()
+            out.user_name, out.kernel_slug, out.version_label, out.page_token = owner, slug, f"v{version}", token
+            resp = self._sdk(lambda k, out=out: k.kernels.kernels_api_client.list_kernel_session_output(out))
+            run.output_files += [f.file_name for f in (resp.files or []) if f is not None and f.file_name]
+            token = resp.next_page_token
+            if not token:
+                break
+        return run
+
+    def selected(self, slug: str) -> list[int]:
+        """The submissions currently chosen for the final score (read-only; Kaggle has no API to choose them)."""
+        from kagglesdk.competitions.types.competition_enums import SubmissionGroup
+
+        return [int(s.ref) for s in self._submission_pages(slug, True, SubmissionGroup.SUBMISSION_GROUP_SELECTED, 5)]
+
+    def submissions(self, slug: str, all_pages: bool = False) -> list[Submission]:
         out = []
-        for s in raw:
-            if s is None:
-                continue
+        for s in self._submission_pages(slug, all_pages):
             status = getattr(s.status, "name", str(s.status)).lower()
             out.append(
                 Submission(
@@ -309,30 +395,45 @@ class KaggleAdapter:
             as_utc(q.quota_refresh_time) if q.quota_refresh_time else None,
         )
 
-    def _sample_name(self, slug: str) -> str | None:
-        """Name of the competition's sample_submission file (read-only file list call)."""
-        listing = self._call(self._client().competition_list_files, slug, page_size=200)
-        names = [f.name for f in (listing.files or [])]
-        return next((n for n in names if n.lower().startswith("sample_submission")), None)
+    def data_files(self, slug: str, max_pages: int = 10) -> list[str]:
+        """Names of the competition's data files (paths inside the data), up to max_pages x 200. Read-only."""
+        names: list[str] = []
+        token = None
+        for _ in range(max_pages):
+            listing = self._call(self._client().competition_list_files, slug, token, 200)
+            names += [f.name for f in (listing.files or []) if f is not None and f.name]
+            token = listing.next_page_token
+            if not token:
+                break
+        return names
 
-    def sample_extension(self, slug: str) -> str | None:
-        name = self._sample_name(slug)
-        return Path(name).suffix.lower() if name else None
+    def pages(self, slug: str) -> dict[str, str]:
+        """The competition's pages (rules, evaluation, code requirements...) as plain text. {} if unavailable."""
+        try:
+            raw = self._call(self._client().competition_list_pages, slug) or []
+        except ApiError:
+            return {}  # nice-to-have: the profile falls back to defaults
+        out = {}
+        for page in raw:
+            if page is not None and page.name:
+                text = re.sub(r"<[^>]+>", " ", page.content or "")
+                out[page.name.strip()] = re.sub(r"\s+", " ", text).strip()
+        return out
 
-    def sample(self, slug: str) -> Sample | None:
-        """Download sample_submission.csv (read-only) and read its header and row count."""
+    def sample(self, slug: str, name: str) -> Sample | None:
+        """Download one sample file (read-only) and read its columns and row count.
+
+        Returns Sample([], 0, ext, name) when ck can't read that type: only the file type is compared then.
+        """
         api = self._client()
-        wanted = self._sample_name(slug)
-        if wanted is None:
-            return None
-        ext = Path(wanted).suffix.lower()
-        if ext != ".csv":
-            return Sample([], 0, ext)  # only the file type is known; contents are not compared
+        ext = Path(name).suffix.lower()
         with tempfile.TemporaryDirectory() as tmp:
-            self._call(api.competition_download_file, slug, wanted, tmp, True, True, True)
-            path = next(Path(tmp).rglob(Path(wanted).name), None)
-            shape = read_csv_shape(path) if path else None
-            return Sample(shape.columns, shape.n_rows, ext) if shape else None
+            self._call(api.competition_download_file, slug, name, tmp, True, True, True)
+            path = next((p for p in Path(tmp).rglob("*") if p.is_file()), None)
+            shape, _ = read_shape(path) if path else (None, "")
+        if shape is None:
+            return Sample([], 0, ext, name)
+        return Sample(shape.columns, shape.n_rows, ext, name)
 
     # -- writes (only called after every guard has passed) -----------------
     def submit_file(self, slug: str, path: str, message: str) -> int | None:
@@ -380,6 +481,29 @@ def _ref_or_raise(resp) -> int | None:
     return int(ref) if ref else None
 
 
+def post_webhook(url: str, text: str, timeout: float = 10.0) -> bool:
+    """Post one short message to a chat webhook (Discord, Slack, or anything that takes the same JSON).
+
+    The only network call ck makes outside the kaggle package, and only when ck.toml sets [watch] webhook.
+    Returns False on any failure and never raises. The URL is a secret: it is never printed, logged or stored.
+    """
+    import json
+    import urllib.request
+
+    if not url.startswith("https://"):
+        return False
+    key = "content" if "discord" in url.lower() else "text"  # Discord reads "content"; Slack and most others "text"
+    body = json.dumps({key: text[:1900]}).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=body, headers={"Content-Type": "application/json", "User-Agent": "compkeeper"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return 200 <= resp.status < 300
+    except Exception:
+        return False
+
+
 def _http_status(e: Exception) -> int | None:
     resp = getattr(e, "response", None)
     return getattr(resp, "status_code", None) if resp is not None else None
@@ -402,9 +526,10 @@ def _translate(e: Exception, status: int | None):
             "Kaggle could not find that competition or notebook.",
             "Check the names, and that the competition still accepts submissions.",
             definite=True,
+            status=404,
         )
     if status == 429:
-        return ApiError("Kaggle says too many requests.", "Wait a few minutes, then try again.", definite=True)
+        return ApiError("Kaggle says too many requests.", "Wait a few minutes, then try again.", True, 429)
     if definite:
         return ApiError(
             f"Kaggle rejected the request: {str(e)[:200]}", "Check the names and options you gave.", True, status
@@ -435,6 +560,62 @@ class FakeAdapter:
         self.fail_next_submit: Exception | None = None
         self.crash_after_submit = False  # simulate a crash right after Kaggle accepted
         self.lose_reply_after_submit: Exception | None = None  # Kaggle accepted, but the answer never arrived
+        self.title = "Example Competition"
+        self.metric = ""
+        self.submissions_disabled = False
+        self.merger_deadline: datetime | None = None
+        self.entry_deadline: datetime | None = None
+        self.team_size = 0
+        self.tags: list[str] = []
+        self.files: list[str] | None = None  # None: made up from sample_value
+        self.pages_value: dict[str, str] = {}
+        self.limits_value: Limits | None = None  # None: worked out from the seeded submissions
+        self.selected_refs: list[int] = []  # the final picks chosen on Kaggle's website
+        self.notebooks: dict[tuple[str, int], NotebookRun] = {}  # (kernel, version) -> run; others: can't check
+
+    @classmethod
+    def from_fixture(cls, path) -> FakeAdapter:
+        """A fake Kaggle that answers like a real competition, from tests/fixtures/profiles/<slug>.json."""
+        import json
+
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+        c = d["competition"]
+        now = parse_iso(d["now"])
+        fake = cls(now=lambda: now, max_daily=c["max_daily"], team="")
+
+        def when(text):
+            return parse_iso(text) if text else None
+
+        fake.title, fake.metric, fake.tags = c["title"], c["metric"], list(c["tags"])
+        fake.deadline, fake.merger_deadline, fake.entry_deadline = (
+            when(c["deadline"]),
+            when(c["merger_deadline"]),
+            when(c["entry_deadline"]),
+        )
+        fake.team_size, fake.code_only, fake.submissions_disabled = (
+            c["team_size"],
+            c["code_only"],
+            c["submissions_disabled"],
+        )
+        fake.files, fake.pages_value = list(d["files"]), dict(d["pages"])
+        fake.lb = [(name, score) for name, score in d["leaderboard"]]
+        lim = d["limits"]
+        fake.limits_value = Limits(lim["used_today"], c["max_daily"], lim["remaining_now"], len(d["submissions"]))
+        for s in d["submissions"]:
+            fake._subs.append(
+                Submission(
+                    s["ref"],
+                    parse_iso(s["date"]),
+                    s["description"],
+                    s["file_name"],
+                    s["status"],
+                    s["public_score"],
+                    s["private_score"],
+                    "",
+                    s["error"],
+                )
+            )
+        return fake
 
     def seed_submission(self, when: datetime, description="seed", status="complete", score=0.5, file_name="s.csv"):
         self.next_ref += 1
@@ -443,17 +624,47 @@ class FakeAdapter:
         )
 
     def comp_info(self, slug: str) -> CompInfo:
-        return CompInfo(slug, "Example Competition", self.deadline, self.max_daily, self.joined, self.code_only)
+        return CompInfo(
+            slug,
+            self.title,
+            self.deadline,
+            self.max_daily,
+            self.joined,
+            self.code_only,
+            self.submissions_disabled,
+            self.merger_deadline,
+            self.entry_deadline,
+            self.metric,
+            self.team_size,
+            list(self.tags),
+        )
+
+    def data_files(self, slug: str) -> list[str]:
+        if self.files is not None:
+            return list(self.files)
+        sample = [f"sample_submission{self.sample_value.ext}"] if self.sample_value else []
+        return [*sample, "test.csv", "train.csv"]
+
+    def pages(self, slug: str) -> dict[str, str]:
+        return dict(self.pages_value)
 
     def _used_today(self) -> int:
         today = utc_day(self.now())
         return sum(1 for s in self._subs if utc_day(s.date) == today)
 
     def limits(self, slug: str) -> Limits:
+        if self.limits_value is not None:
+            return self.limits_value
         used = self._used_today()
-        return Limits(used, self.max_daily, max(0, self.max_daily - used))
+        return Limits(used, self.max_daily, max(0, self.max_daily - used), len(self._subs))
 
-    def submissions(self, slug: str) -> list[Submission]:
+    def selected(self, slug: str) -> list[int]:
+        return list(self.selected_refs)
+
+    def notebook_run(self, kernel: str, version: int) -> NotebookRun | None:
+        return self.notebooks.get((kernel, version))
+
+    def submissions(self, slug: str, all_pages: bool = False) -> list[Submission]:
         return sorted(self._subs, key=lambda s: s.date, reverse=True)
 
     def leaderboard(self, slug: str, depth: int) -> list[LbRow]:
@@ -462,11 +673,8 @@ class FakeAdapter:
     def quota(self) -> Quota | None:
         return self.quota_value
 
-    def sample(self, slug: str) -> Sample | None:
+    def sample(self, slug: str, name: str) -> Sample | None:
         return self.sample_value
-
-    def sample_extension(self, slug: str) -> str | None:
-        return self.sample_value.ext if self.sample_value else None
 
     def _accept(self, kind: str, message: str, extra: dict) -> int:
         if self.fail_next_submit is not None:

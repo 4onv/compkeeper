@@ -61,5 +61,5 @@ def test_log_shows_who_what_result(env):
 def test_export_writes_every_table(env, tmp_path):
     core.submit(env.ctx, env.csv(), "m", confirm=True)
     out = core.export(env.ctx, "csv", str(tmp_path / "out"))
-    assert len(out["files"]) == 5 and out["rows"]["events"] == 1
+    assert len(out["files"]) == len(core.TABLES) and out["rows"]["events"] == 1
     assert core.export(env.ctx, "json", str(tmp_path / "out"))["files"][0].endswith("ck-export.json")
