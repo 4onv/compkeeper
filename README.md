@@ -11,6 +11,8 @@
 
 **Let your AI agent run your Kaggle competition without burning your submissions.**
 
+![ck demo: status, leaderboard history and a guarded submit on invented data](https://raw.githubusercontent.com/James-Liebel/compkeeper/main/docs/demo.gif)
+
 compkeeper is a small open-source command-line tool, Python library and MCP server that works with Kaggle. It does
 three main things.
 
@@ -58,7 +60,7 @@ If `ck` doesn't run (on some Windows PCs Application Control blocks the `ck.exe`
 Python 3.11 to 3.14 on Windows, macOS and Linux. Kaggle's daily count resets at 00:00 UTC; ck stores UTC and can
 show your own zone (`display_tz` in `ck.toml`).
 
-Here's the real output of `ck demo`:
+Here's the real output of `ck demo` (the recording at the top is made from it by `scripts/demo_gif.py`):
 
 ```text
 DEMO: invented competition 'example-comp'. No Kaggle account is used.
