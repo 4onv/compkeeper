@@ -10,7 +10,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import SCHEMA, __version__, core, monitor, render
+from . import SCHEMA, __version__, core, monitor, render, service
 from . import kernels as kernels_mod
 from .adapter import KaggleAdapter
 from .config import Config, load, write_default
@@ -40,6 +40,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"compkeeper {__version__}")
     p.add_argument("--json", action="store_true", help="print machine-readable JSON (schema ck/1)")
     p.add_argument("--dir", default=".", help="project folder that holds ck.toml (default: current folder)")
+    p.add_argument("--log", help=argparse.SUPPRESS)  # ck service: append output to this file (no console)
     p.add_argument("--tz", help='show times in this zone for this run, e.g. "America/Chicago" or "local"')
     sub = p.add_subparsers(dest="cmd", parser_class=_Parser, metavar="command")
 
@@ -112,6 +113,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("action", nargs="?", default="list", choices=["list", "track", "untrack", "fetch", "history"])
     sp.add_argument("ref", nargs="?", help="owner/notebook, optionally /vN (track, untrack, fetch, history)")
     sp.add_argument("--no-check", action="store_true", help="list: show what ck saved, without asking Kaggle")
+    sp = add("service", "Run ck watch --once on a timer with your system's scheduler (user scope; plan first)")
+    sp.add_argument("action", choices=["install", "uninstall", "status"])
+    sp.add_argument("--yes", action="store_true", help="do it (without --yes: show the plan only)")
+    sp.add_argument("--interval", type=int, help="seconds between checks (default [watch] interval, 600)")
     add("quota", "GPU and TPU hours left this week, what running sessions hold, your reserve, and the reset")
     add("config", "Every setting, its value and where it came from (ck.toml, user.toml or default)")
     add("demo", "Try compkeeper on invented sample data (no Kaggle account needed)")
@@ -182,6 +187,9 @@ COMMANDS = {
     "export": (lambda ctx, a: core.export(ctx, a.format, str(Path(a.out))), render.export),
     "config": (lambda ctx, a: core.config_show(ctx), render.config),
     "quota": (lambda ctx, a: core.quota(ctx), render.quota),
+    "service install": (lambda ctx, a: service.install(ctx, a.yes, a.interval), render.service),
+    "service uninstall": (lambda ctx, a: service.uninstall(ctx, a.yes), render.service),
+    "service status": (lambda ctx, a: service.status(ctx), render.service),
     "kernels": (lambda ctx, a: kernels_mod.listing(ctx, not a.no_check), render.kernels),
     "kernels track": (lambda ctx, a: kernels_mod.track(ctx, a.ref), render.kernels_track),
     "kernels untrack": (lambda ctx, a: kernels_mod.untrack(ctx, a.ref), render.kernels_untrack),
@@ -205,7 +213,7 @@ def run(args, adapter=None) -> int:
     if cmd == "init":
         return _init(args, adapter)
 
-    name = f"lb {args.action}" if cmd == "lb" else cmd
+    name = f"{cmd} {args.action}" if cmd in ("lb", "service") else cmd
     if cmd == "kernels" and args.action != "list":
         if not args.ref:
             raise UsageError(
@@ -325,6 +333,27 @@ def _safe_console() -> None:
                 pass
 
 
+LOG_MAX = 1_000_000
+
+
+def _run_logged(args, adapter) -> int:
+    """For the scheduler: no console, so output goes to a small log file (the old one is kept as .1)."""
+    import contextlib
+    from datetime import UTC, datetime
+
+    log = Path(args.log)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    if log.is_file() and log.stat().st_size > LOG_MAX:
+        log.replace(log.with_name(log.name + ".1"))
+    with open(log, "a", encoding="utf-8") as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
+        print(f"-- {datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S')} UTC", flush=True)
+        try:
+            return run(args, adapter)
+        except CkError as e:
+            print(f"Error: {e.message}\nFix: {e.fix}")
+            return e.exit_code
+
+
 def main(argv=None, adapter=None) -> int:
     args = None
     _safe_console()
@@ -332,6 +361,8 @@ def main(argv=None, adapter=None) -> int:
         args = build_parser().parse_args(argv)
         if os.environ.get("CK_JSON") == "1":  # agents and CI: JSON without passing --json every time
             args.json = True
+        if getattr(args, "log", None):
+            return _run_logged(args, adapter)
         return run(args, adapter)
     except CkError as e:
         as_json = os.environ.get("CK_JSON") == "1" or "--json" in (argv or sys.argv[1:])

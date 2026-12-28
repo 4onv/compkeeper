@@ -511,3 +511,43 @@ def watch_state(d: dict, tz: str) -> str:
         f"cursor {d['cursor']}" + (" (more: ck watch --state --since " + str(d["cursor"]) + ")" if d["more"] else "")
     )
     return "\n".join(lines)
+
+
+def service(d: dict, tz: str) -> str:
+    """`ck service install|uninstall|status`."""
+    every = f"every {d['interval_s'] // 60} min"
+    if d.get("cron"):
+        return "\n".join(
+            [
+                "No systemd user session here, so add this line to your crontab yourself (crontab -e):",
+                "  " + d["cron"],
+            ]
+        )
+    if d["action"] == "status":
+        lines = [f"{d['name']}: {'installed' if d['installed'] else 'not installed'} ({d['where']})"]
+        if d["last_check_utc"]:
+            lines.append(f"Last check: {show(parse_iso(d['last_check_utc']), tz)}")
+        if d["log_tail"]:
+            lines.append(f"Log ({d['log']}):")
+            lines += ["  " + ln for ln in d["log_tail"]]
+        if not d["installed"]:
+            lines.append("Install with: ck service install --yes")
+        return "\n".join(lines)
+    verb = d["action"]
+    if not d["done"]:
+        lines = [f"Plan ({d['platform']}, your user only, nothing system-wide):"]
+        if verb == "install":
+            lines.append(f"  run: {' '.join(d['command'])}")
+            lines.append(f"  {every}")
+        for f in d["files"]:
+            lines.append(f"  {'write' if verb == 'install' else 'remove'} {f['path']}")
+        for c in d[verb]:
+            lines.append("  then: " + " ".join(c))
+        lines.append(f"Nothing changed yet. To do it: ck service {verb} --yes")
+        return "\n".join(lines)
+    if verb == "install":
+        return (
+            f"Installed {d['name']}: ck watch --once {every}. Alerts follow your [watch] settings.\n"
+            "See it: ck service status. Remove it: ck service uninstall --yes"
+        )
+    return f"Removed {d['name']}." + (f" Deleted {', '.join(d['removed'])}." if d.get("removed") else "")
