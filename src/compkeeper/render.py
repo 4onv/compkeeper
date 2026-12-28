@@ -357,3 +357,41 @@ def config(d: dict, tz: str) -> str:
         "Sources: flag > ck.toml > user.toml > default. Quota reserves and daily_submissions take the strictest."
     )
     return "\n".join(lines)
+
+
+def _h(x) -> str:
+    return f"{x:.1f}".rstrip("0").rstrip(".") + "h"
+
+
+def quota(d: dict, tz: str) -> str:
+    """`ck quota`."""
+    if not d["available"]:
+        return d["note"]
+    lines = []
+    for acc in ("gpu", "tpu"):
+        a = d[acc]
+        if not a["total_hours"]:
+            lines.append(f"{acc.upper()}: none this week")
+            continue
+        held = f", {_h(a['held_hours'])} held by running or queued sessions" if a["held_hours"] else ""
+        lines.append(
+            f"{acc.upper()}: {_h(a['used_hours'])} used{held}, {_h(a['left_hours'])} left of {_h(a['total_hours'])}"
+        )
+        if a["reserve_hours"]:
+            lines.append(f"     your reserve is {_h(a['reserve_hours'])}, so {_h(a['usable_hours'])} usable")
+        if a["low"]:
+            lines.append(f"     LOW: under {_h(d['alert_margin_hours'])} usable")
+        if a["runs_out_before_reset"]:
+            lines.append(
+                f"     at this week's pace it runs out in about {_h(a['lasts_hours_at_this_pace'])}, before the reset"
+            )
+        if a["by_notebook"]:
+            lines.append("     this week: " + ", ".join(f"{r['ref']} {_h(r['hours'])}" for r in a["by_notebook"][:5]))
+    if d["refresh_utc"]:
+        when = parse_iso(d["refresh_utc"])
+        lines.append(
+            f"Resets {show(when, 'UTC')}"
+            + (f" ({show(when, tz)})" if tz.upper() != "UTC" else "")
+            + f", in {countdown(d['seconds_to_refresh'])}"
+        )
+    return "\n".join(lines)

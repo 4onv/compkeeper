@@ -98,6 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = add("init", "Create ck.toml and the local history for a competition")
     sp.add_argument("competition", help="the competition name from its URL, e.g. titanic")
     sp.add_argument("--force", action="store_true", help="overwrite an existing ck.toml")
+    add("quota", "GPU and TPU hours left this week, what running sessions hold, your reserve, and the reset")
     add("config", "Every setting, its value and where it came from (ck.toml, user.toml or default)")
     add("demo", "Try compkeeper on invented sample data (no Kaggle account needed)")
     add("mcp", "Run the MCP server so an AI agent can use ck")
@@ -168,6 +169,7 @@ COMMANDS = {
     "log": (lambda ctx, a: core.log(ctx, a.n), render.log),
     "export": (lambda ctx, a: core.export(ctx, a.format, str(Path(a.out))), render.export),
     "config": (lambda ctx, a: core.config_show(ctx), render.config),
+    "quota": (lambda ctx, a: core.quota(ctx), render.quota),
 }
 
 

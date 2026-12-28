@@ -252,6 +252,73 @@ def quota_view(quota) -> dict | None:
     }
 
 
+WEEK = timedelta(days=7)
+
+
+def quota_detail(ctx: Context, quota) -> dict:
+    """Per accelerator: used, held by running sessions, left, your reserve, usable, plus this week's burn and pace.
+
+    left = total - used - held. usable = left - your reserve (quota.reserve_*_h in user.toml or ck.toml)."""
+    now = ctx.now()
+    refresh = quota.refresh
+    week_start = refresh - WEEK if refresh else now - WEEK
+    margin = float(ctx.cfg.get("quota.alert_margin_h"))
+    out = {"refresh_utc": iso(refresh) if refresh else None, "pay_to_scale": quota.pay_to_scale}
+    out["seconds_to_refresh"] = int((refresh - now).total_seconds()) if refresh else None
+    burn_rows = ctx.store.db.execute(
+        "SELECT ref, accelerator, SUM(runtime_s) AS s FROM kernels WHERE ended_utc >= ? AND runtime_s IS NOT NULL"
+        " GROUP BY ref, accelerator ORDER BY s DESC",
+        (iso(week_start),),
+    ).fetchall()
+    for acc, total, used, held, minimum in (
+        ("gpu", quota.gpu_total_h, quota.gpu_used_h, quota.gpu_reserved_h, quota.gpu_min_h),
+        ("tpu", quota.tpu_total_h, quota.tpu_used_h, quota.tpu_reserved_h, quota.tpu_min_h),
+    ):
+        reserve = float(ctx.cfg.get(f"quota.reserve_{acc}_h"))
+        left = max(0.0, total - used - held)
+        usable = max(0.0, left - reserve)
+        elapsed_h = max(1.0, (now - week_start).total_seconds() / 3600)
+        pace = used / elapsed_h  # hours used per hour so far this week
+        lasts_h = round(left / pace, 1) if pace > 0 else None
+        out[acc] = {
+            "total_hours": round(total, 2),
+            "used_hours": round(used, 2),
+            "held_hours": round(held, 2),
+            "left_hours": round(left, 2),
+            "reserve_hours": reserve,
+            "usable_hours": round(usable, 2),
+            "minimum_hours": round(minimum, 2),
+            "low": total > 0 and usable < margin,
+            "lasts_hours_at_this_pace": lasts_h,
+            "runs_out_before_reset": bool(
+                lasts_h is not None and out["seconds_to_refresh"] and lasts_h * 3600 < out["seconds_to_refresh"]
+            ),
+            "by_notebook": [
+                {"ref": r["ref"], "hours": round(r["s"] / 3600, 2)} for r in burn_rows if r["accelerator"] == acc
+            ][:10],
+        }
+    out["alert_margin_hours"] = margin
+    return out
+
+
+def quota(ctx: Context) -> dict:
+    """`ck quota`: GPU and TPU hours left this week, what running sessions hold, your reserve, and the reset."""
+    q = ctx.adapter.quota()
+    if q is None:
+        return {
+            "available": False,
+            "note": "Kaggle didn't return quota numbers (it sometimes doesn't). Try again later.",
+        }
+    save_quota(ctx, q)
+    d = {"available": True, **quota_detail(ctx, q)}
+    st = ctx.store.get_state("state")
+    if st is not None:  # keep the cached state's quota current for the monitor
+        st["quota"] = quota_view(q)
+        ctx.store.put_state("state", st, st["checked_utc"])
+    ctx.store.put_state("quota_checked_utc", iso(ctx.now()), iso(ctx.now()))
+    return d
+
+
 def build_state(ctx: Context, info: CompInfo, lim, items: list[Submission], quota) -> dict:
     """The one picture of where things stand. Pure: everything it needs is passed in or in the local store."""
     now = ctx.now()
