@@ -107,8 +107,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--format", choices=["csv", "json"], default="csv")
     sp.add_argument("--out", default="ck-export", help="folder to write into (default ck-export)")
     sp = add("init", "Create ck.toml and the local history for a competition")
-    sp.add_argument("competition", help="the competition name from its URL, e.g. titanic")
+    sp.add_argument("competition", nargs="?", help="the competition name from its URL, e.g. titanic")
     sp.add_argument("--force", action="store_true", help="overwrite an existing ck.toml")
+    sp.add_argument("--demo", action="store_true", help="a practice folder on invented data (no join, no login)")
+    sp.add_argument("--agents", action="store_true", help="add a short note to AGENTS.md so agents here use ck")
+    sp.add_argument("--no-agents", action="store_true", help="don't ask about AGENTS.md")
+    sp.add_argument("--yes", action="store_true", help="with --agents: add the note to an AGENTS.md that exists")
     sp = add("kernels", "Your notebook runs: status, queue time; logs and outputs fetched when they end")
     sp.add_argument("action", nargs="?", default="list", choices=["list", "track", "untrack", "fetch", "history"])
     sp.add_argument("ref", nargs="?", help="owner/notebook, optionally /vN (track, untrack, fetch, history)")
@@ -135,6 +139,10 @@ def _out(args, command: str, data: dict, text: str, tz: str = "UTC") -> None:
 
 def make_context(root: Path, adapter=None, flags: dict | None = None) -> core.Context:
     cfg: Config = load(root, flags)
+    if adapter is None and cfg.demo:  # practice project: invented data, nothing reaches Kaggle
+        from .demo import demo_adapter
+
+        adapter = demo_adapter()
     if adapter is None:
         adapter = OfflineAdapter() if os.environ.get("CK_OFFLINE") == "1" else KaggleAdapter()
     return core.Context(cfg, adapter, Store(cfg.db_path))
@@ -264,14 +272,83 @@ def _flags(args) -> dict:
     return flags
 
 
+AGENTS_START, AGENTS_END = "<!-- compkeeper -->", "<!-- /compkeeper -->"
+AGENTS_NOTE = f"""{AGENTS_START}
+## Kaggle submissions (compkeeper)
+
+This folder is a Kaggle competition set up with compkeeper (`ck`).
+
+- Submit with `ck submit FILE -m "what changed"`. It shows a plan first. Add `--yes` only after the person says so.
+  Don't use `kaggle competitions submit` here.
+- Start with `ck recap`. `ck watch --state --json` says what changed and whether a submit or GPU run is OK now.
+- Don't edit ck.toml. The reserve and allow_submit lines are the person's.
+- Every ck error has a `fix` line. Do that.
+{AGENTS_END}
+"""
+
+
+def agents_note(root: Path, append: bool) -> dict:
+    """Add the note to AGENTS.md: create the file if missing; add to an existing one only when asked (append)."""
+    path = root / "AGENTS.md"
+    if not path.exists():
+        path.write_text(AGENTS_NOTE, encoding="utf-8", newline="\n")
+        return {"agents_md": str(path), "agents_note": "created"}
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if AGENTS_START in text:
+        return {"agents_md": str(path), "agents_note": "already there"}
+    if not append:
+        return {"agents_md": str(path), "agents_note": "not added (AGENTS.md exists): ck init --agents --yes adds it"}
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(("\n" if text.endswith("\n") else "\n\n") + AGENTS_NOTE)
+    return {"agents_md": str(path), "agents_note": "added"}
+
+
+def _ask_agents(args) -> bool:
+    if args.agents:
+        return True
+    if args.no_agents or args.json or not sys.stdin.isatty():
+        return False
+    answer = input("Add a short note to AGENTS.md so coding agents in this folder submit through ck? [y/N] ")
+    return answer.strip().lower() in ("y", "yes")
+
+
+def _init_demo(args, root: Path) -> int:
+    from .config import TEMPLATE
+    from .demo import build_demo
+
+    cfg_path = root / "ck.toml"
+    root.mkdir(parents=True, exist_ok=True)
+    text = TEMPLATE.format(competition="example-comp", output_file="submission.csv")
+    cfg_path.write_text(
+        "demo = true  # practice project on invented data: nothing reaches Kaggle\n" + text, encoding="utf-8"
+    )
+    build_demo(root).store.close()  # a few days of invented leaderboard history
+    extra = agents_note(root, args.yes) if _ask_agents(args) else {}
+    out = {"config": str(cfg_path), "demo": True, **extra}
+    text = (
+        f"Practice folder ready: {root} (invented competition 'example-comp', no Kaggle calls).\n"
+        "Try: ck status, ck recap, ck kernels, ck quota, ck watch --state,\n"
+        "     ck submit -k alice/demo-notebook -v 1 -m test   (plan only; --yes sends to the invented Kaggle)\n"
+        "MCP: ck mcp --dir " + str(root) + (f"\nAGENTS.md: {extra['agents_note']}" if extra else "")
+    )
+    _out(args, "init", out, text)
+    return EXIT_OK
+
+
 def _init(args, adapter) -> int:
-    slug = args.competition.rstrip("/").split("/")[-1].lower()  # Kaggle names are lowercase
     root = Path(args.dir).resolve()
     cfg_path = root / "ck.toml"
+    if not args.competition and not args.demo:
+        raise UsageError(
+            "ck init needs the competition name.", "Example: ck init titanic (or ck init --demo to practice)"
+        )
+    slug = "example-comp" if args.demo else args.competition.rstrip("/").split("/")[-1].lower()  # names are lowercase
     if cfg_path.exists() and not args.force:
         raise UsageError(
             "ck.toml already exists here.", "Edit it, or run: ck init " + slug + " --force", id="usage.exists"
         )
+    if args.demo:
+        return _init_demo(args, root)
     cfg = Config(competition=slug, root=root)
     ctx = core.Context(cfg, adapter or KaggleAdapter(), Store(":memory:"))  # nothing on disk until it worked
     try:
@@ -298,7 +375,10 @@ def _init(args, adapter) -> int:
         + "".join(f"Note: {n}\n" for n in p["notes"])
         + "Next: ck status   (ck profile shows every rule ck detected)"
     )
-    _out(args, "init", {**info, "config": str(cfg_path), "state_db": str(cfg.db_path)}, text)
+    extra = agents_note(root, args.yes) if _ask_agents(args) else {}
+    if extra:
+        text += f"\nAGENTS.md: {extra['agents_note']}"
+    _out(args, "init", {**info, "config": str(cfg_path), "state_db": str(cfg.db_path), **extra}, text)
     return EXIT_OK
 
 
