@@ -3,9 +3,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Mac once a week too, so a Mac-only break shows up even in a quiet week.
-  schedule:
-    - cron: "0 6 * * 1"
 permissions:
   contents: read
 # One run per branch or PR; a newer push replaces an older run that is still going.
@@ -16,21 +13,13 @@ jobs:
   test:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        # macOS runners are scarce on free accounts: Mac jobs often wait in the queue or never start,
-        # then hit the time limit with no step run. So PRs run Linux and Windows only, and pushes to
-        # main plus the weekly run add Mac (oldest and newest Python, lowest, package). A Mac job that
-        # fails is still shown in the run but does not turn the whole run red.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+        # Mac runs in its own workflow (mac.yml): GitHub's free Mac runners often never start,
+        # and a job that never starts used to turn this whole run red.
+        os: ["ubuntu-latest", "windows-latest"]
         python: ["3.11", "3.12", "3.13", "3.14"]
-        exclude:
-          - os: macos-latest
-            python: "3.12"
-          - os: macos-latest
-            python: "3.13"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,11 +36,10 @@ jobs:
   lowest:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+        os: ["ubuntu-latest", "windows-latest"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,11 +61,10 @@ jobs:
   package:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+        os: ["ubuntu-latest", "windows-latest"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
