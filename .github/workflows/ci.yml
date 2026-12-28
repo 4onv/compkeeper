@@ -5,6 +5,10 @@ on:
   pull_request:
 permissions:
   contents: read
+# One run per branch or PR; a newer push replaces an older run that is still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
     runs-on: ${{ matrix.os }}
@@ -14,6 +18,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.11", "3.12", "3.13", "3.14"]
+        # Free accounts get 5 macOS runners at a time. Test the oldest and newest Python there so a
+        # run fits (2 test + lowest + package = 4) and jobs stop timing out in the macOS queue.
+        exclude:
+          - os: macos-latest
+            python: "3.12"
+          - os: macos-latest
+            python: "3.13"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
