@@ -537,6 +537,7 @@ def recap(ctx: Context, snap: bool = True) -> dict:
 # ---------------------------------------------------------------------------
 # picks: which submissions to choose for the final score
 # ---------------------------------------------------------------------------
+KAGGLE_NOTEBOOK_DESCRIPTION = re.compile(r"^Notebook .+ \| Version \d+$")  # Kaggle's default for notebook submits
 NEAR_BEST_WITHOUT_REPEATS = 5  # with no repeat reads to measure noise, the hedge comes from the next 5 groups
 
 
@@ -589,8 +590,13 @@ def picks(ctx: Context) -> dict:
     }
     groups: dict[str, list[Submission]] = {}
     for s in items:
-        key = keys.get(s.ref, (f"ref:{s.ref}", None))[0]
-        groups.setdefault(_content_of(key), []).append(s)
+        if s.ref in keys:
+            content = _content_of(keys[s.ref][0])
+        elif KAGGLE_NOTEBOOK_DESCRIPTION.match(s.description):  # sent from the website: same version, same text
+            content = "kaggle:" + s.description
+        else:
+            content = f"ref:{s.ref}"
+        groups.setdefault(content, []).append(s)
 
     sign = 1 if prof.direction == "higher" else -1
     rows = []

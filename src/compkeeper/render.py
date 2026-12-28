@@ -330,7 +330,9 @@ def picks(d: dict, tz: str) -> str:
         )
     if d["note"]:
         lines.append(d["note"])
-    if d["already_selected"]:
+    if d["ended"]:
+        lines.append("The competition has ended, so Kaggle no longer lets you change the final picks.")
+    elif d["already_selected"]:
         lines.append("These are already your selected submissions. Nothing to do.")
     else:
         lines.append(d["how_to_select"])

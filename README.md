@@ -381,8 +381,8 @@ object.
 ## Final picks (`ck picks`)
 
 Near the deadline, `ck picks` suggests what to choose for the final score. The first pick is your best by the mean
-score: if you sent the same file or notebook version more than once, ck averages those reads and shows how much they
-varied. The second is a hedge: among submissions about as good as the best, the one whose predictions differ most
+score: if the same file or notebook version was scored more than once (through ck, or a notebook version you sent
+again on Kaggle's website), ck averages those reads and shows how much they varied. The second is a hedge: among submissions about as good as the best, the one whose predictions differ most
 from it (ck compares the CSV files if they are still on disk). Kaggle has no API for choosing final submissions, so
 ck tells you which ones to tick on the competition's Submissions page, and says when your current picks already
 match.

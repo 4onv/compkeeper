@@ -93,3 +93,25 @@ def test_picks_count_comes_from_the_profile(higher, capsys):
     toml.write_text(toml.read_text(encoding="utf-8").replace("# picks = ", "picks = 3  # ", 1), encoding="utf-8")
     assert cli.main(["--dir", str(higher.root), "--json", "picks"], adapter=higher.fake) == 0
     assert json.loads(capsys.readouterr().out)["picks_allowed"] == 3
+
+
+def test_after_the_deadline_picks_are_shown_as_locked(higher):
+    from datetime import UTC, datetime
+
+    send(higher, "a.csv", [0.9])
+    higher.fake.deadline = datetime(2026, 1, 1, tzinfo=UTC)
+    higher.open()
+    d = core.picks(higher.ctx)
+    assert d["ended"] and "no longer lets you change" in render.picks(d, "UTC")
+
+
+def test_notebook_versions_sent_from_the_website_count_as_repeat_reads(higher):
+    t = higher.clock["t"]
+    for score in (0.80, 0.84):
+        higher.fake.seed_submission(t, "Notebook Birds | Version 7", score=score)
+    higher.fake.seed_submission(t, "Notebook Birds | Version 8", score=0.83)
+    d = core.picks(higher.ctx)
+    top = d["suggested"][0]
+    assert top["description"] == "Notebook Birds | Version 8" and d["noise_band"] == pytest.approx(0.04)
+    v7 = next(g for g in d["groups"] if g["description"] == "Notebook Birds | Version 7")
+    assert v7["reads"] == 2 and v7["mean"] == pytest.approx(0.82)
