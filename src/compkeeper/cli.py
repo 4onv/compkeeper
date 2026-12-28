@@ -113,6 +113,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("action", nargs="?", default="list", choices=["list", "track", "untrack", "fetch", "history"])
     sp.add_argument("ref", nargs="?", help="owner/notebook, optionally /vN (track, untrack, fetch, history)")
     sp.add_argument("--no-check", action="store_true", help="list: show what ck saved, without asking Kaggle")
+    sp = add("doctor", "Check the install, login, joined rules, settings, timer and clock; each with its fix")
+    sp.add_argument("--save", action="store_true", help="create user.toml from the template if it doesn't exist")
     sp = add("service", "Run ck watch --once on a timer with your system's scheduler (user scope; plan first)")
     sp.add_argument("action", choices=["install", "uninstall", "status"])
     sp.add_argument("--yes", action="store_true", help="do it (without --yes: show the plan only)")
@@ -212,6 +214,8 @@ def run(args, adapter=None) -> int:
         return _demo(args)
     if cmd == "init":
         return _init(args, adapter)
+    if cmd == "doctor":
+        return _doctor(args, adapter)
 
     name = f"{cmd} {args.action}" if cmd in ("lb", "service") else cmd
     if cmd == "kernels" and args.action != "list":
@@ -232,6 +236,20 @@ def run(args, adapter=None) -> int:
         return EXIT_OK
     finally:
         ctx.store.close()
+
+
+def _doctor(args, adapter) -> int:
+    from . import doctor
+
+    try:
+        ctx = make_context(Path(args.dir), adapter, _flags(args))
+    except UsageError as e:
+        if e.id != "usage.no_config":
+            raise
+        ctx = None
+    d = doctor.run(ctx, args.save)
+    _out(args, "doctor", d, render.doctor(d, ctx.cfg.display_tz if ctx else "UTC"))
+    return 1 if d["status"] == "fail" else EXIT_OK
 
 
 def _flags(args) -> dict:

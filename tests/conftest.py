@@ -54,3 +54,13 @@ def env(tmp_path):
 @pytest.fixture
 def make_env(tmp_path):
     return lambda **kw: Env(tmp_path, **kw)
+
+
+@pytest.fixture(autouse=True)
+def no_real_scheduler(monkeypatch):
+    """Tests never ask the real Task Scheduler, launchd or systemd anything."""
+    import subprocess
+
+    from compkeeper import service
+
+    monkeypatch.setattr(service, "_run", lambda cmd: subprocess.CompletedProcess(cmd, 1, "", "not installed"))

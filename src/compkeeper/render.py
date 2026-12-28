@@ -551,3 +551,16 @@ def service(d: dict, tz: str) -> str:
             "See it: ck service status. Remove it: ck service uninstall --yes"
         )
     return f"Removed {d['name']}." + (f" Deleted {', '.join(d['removed'])}." if d.get("removed") else "")
+
+
+def doctor(d: dict, tz: str) -> str:
+    """`ck doctor`: one line per check, the fix under anything that isn't ok."""
+    mark = {"ok": "ok  ", "warn": "warn", "fail": "FAIL"}
+    lines = []
+    for c in d["checks"]:
+        lines.append(f"{mark[c['status']]}  {c['check']}: {c['detail']}")
+        if c["status"] != "ok" and c["fix"]:
+            lines.append(f"      fix: {c['fix']}")
+    summary = {"ok": "All good.", "warn": "Works, with the warnings above.", "fail": "Fix the FAIL lines first."}
+    lines.append(summary[d["status"]])
+    return "\n".join(lines)

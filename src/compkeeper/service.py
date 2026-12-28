@@ -275,7 +275,8 @@ def _do(cmds: list[list[str]], runner: Runner) -> list[dict]:
     return out
 
 
-def install(ctx: Context, yes: bool = False, interval: int | None = None, runner: Runner = _run, **kw) -> dict:
+def install(ctx: Context, yes: bool = False, interval: int | None = None, runner: Runner | None = None, **kw) -> dict:
+    runner = runner or _run
     p = plan(ctx, interval, **kw)
     if not yes or p.get("cron"):
         return {**p, "action": "install", "done": False}
@@ -290,7 +291,8 @@ def install(ctx: Context, yes: bool = False, interval: int | None = None, runner
     return {**p, "action": "install", "done": True, "ran": ran}
 
 
-def uninstall(ctx: Context, yes: bool = False, runner: Runner = _run, **kw) -> dict:
+def uninstall(ctx: Context, yes: bool = False, runner: Runner | None = None, **kw) -> dict:
+    runner = runner or _run
     p = plan(ctx, **kw)
     if not yes or p.get("cron"):
         return {**p, "action": "uninstall", "done": False}
@@ -316,7 +318,8 @@ def uninstall(ctx: Context, yes: bool = False, runner: Runner = _run, **kw) -> d
     return {**p, "action": "uninstall", "done": True, "ran": ran, "removed": removed}
 
 
-def status(ctx: Context, runner: Runner = _run, **kw) -> dict:
+def status(ctx: Context, runner: Runner | None = None, **kw) -> dict:
+    runner = runner or _run
     p = plan(ctx, **kw)
     installed, detail = False, ""
     if p["status"]:
