@@ -568,3 +568,5 @@ pytest && ruff check .
 [ARCHITECTURE.md](ARCHITECTURE.md) shows how the pieces fit, the rules a change must keep, and how to add a command
 or a new backend. Please follow the [Code of Conduct](CODE_OF_CONDUCT.md). Licensed under Apache-2.0.
 compkeeper is an independent tool that works with Kaggle; it is not made or endorsed by Kaggle.
+
+If ck saved you a submission (or a late night), a star helps other Kagglers find it.
