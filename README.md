@@ -53,6 +53,8 @@ ck watch                                    # waits for the score, then prints i
 ```
 
 Not joined anything yet? `ck init --demo` makes a practice folder on invented data where every command works.
+Or try it in your browser: [the compkeeper notebook on Kaggle](https://www.kaggle.com/code/jamesliebel/compkeeper-tool) runs every
+step on Kaggle itself (turn on Internet in the notebook settings).
 `ck doctor` checks the setup and says how to fix anything missing.
 
 If `ck` doesn't run (on some Windows PCs Application Control blocks the `ck.exe` file pip makes), use
