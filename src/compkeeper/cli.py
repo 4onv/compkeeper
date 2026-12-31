@@ -121,6 +121,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("action", nargs="?", default="list", choices=["list", "track", "untrack", "fetch", "history"])
     sp.add_argument("ref", nargs="?", help="owner/notebook, optionally /vN (track, untrack, fetch, history)")
     sp.add_argument("--no-check", action="store_true", help="list: show what ck saved, without asking Kaggle")
+    sp.add_argument("--status", help="list: show only these statuses, e.g. queued,running")
     sp = add("doctor", "Check the install, login, joined rules, settings, timer and clock; each with its fix")
     sp.add_argument("--save", action="store_true", help="create user.toml from the template if it doesn't exist")
     sp = add("service", "Run ck watch --once on a timer with your system's scheduler (user scope; plan first)")
@@ -206,7 +207,7 @@ COMMANDS = {
     "service install": (lambda ctx, a: service.install(ctx, a.yes, a.interval), render.service),
     "service uninstall": (lambda ctx, a: service.uninstall(ctx, a.yes), render.service),
     "service status": (lambda ctx, a: service.status(ctx), render.service),
-    "kernels": (lambda ctx, a: kernels_mod.listing(ctx, not a.no_check), render.kernels),
+    "kernels": (lambda ctx, a: kernels_mod.listing(ctx, not a.no_check, status=a.status), render.kernels),
     "kernels track": (lambda ctx, a: kernels_mod.track(ctx, a.ref), render.kernels_track),
     "kernels untrack": (lambda ctx, a: kernels_mod.untrack(ctx, a.ref), render.kernels_untrack),
     "kernels fetch": (lambda ctx, a: kernels_mod.fetch(ctx, a.ref), render.kernels_fetch),
@@ -235,6 +236,8 @@ def run(args, adapter=None) -> int:
 
     name = f"{cmd} {args.action}" if cmd in ("lb", "service") else cmd
     if cmd == "kernels" and args.action != "list":
+        if args.status is not None:
+            raise UsageError("--status is only for listing notebook runs.", "Try: ck kernels --status queued,running")
         if not args.ref:
             raise UsageError(
                 f"ck kernels {args.action} needs a notebook.", f"Example: ck kernels {args.action} alice/my-notebook"

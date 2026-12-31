@@ -2,6 +2,10 @@
 
 All notable changes. Versions follow SemVer. Store changes always ship a migration.
 
+## Unreleased
+
+- `ck kernels --status queued,running` filters notebook runs by one or more statuses in text and JSON.
+
 ## 0.4.1 (2026-12-31)
 
 - `ck subs` accepts `--since YYYY-MM-DD` to show only submissions from that UTC date on; it works with `--json` too.

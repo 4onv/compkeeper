@@ -441,7 +441,7 @@ def kernels(d: dict, tz: str) -> str:
     if d["discovered"]:
         lines.append("Found recent runs of yours: " + ", ".join(d["discovered"]))
     if not d["kernels"]:
-        lines.append("No notebooks tracked yet. Track one with: ck kernels track owner/notebook")
+        lines.append("No matching notebook runs. Track one with: ck kernels track owner/notebook")
         return "\n".join(lines)
     lines.append(f"{'notebook':<44}{'status':<10}{'acc':<5}{'time':<24}fetched")
     lines += [_kernel_line(k) for k in d["kernels"]]

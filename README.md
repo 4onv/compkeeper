@@ -446,6 +446,10 @@ Resets 2027-01-01 04:17 UTC, in 3d 23h
 
 `ck kernels history owner/notebook` lists every version ck has seen, which Kaggle doesn't show anywhere.
 
+Use `ck kernels --status queued,running` to see only waiting or running notebooks. To filter saved runs without a refresh,
+use `ck kernels list --no-check --status queued`. The filter applies before the 20-row limit. In JSON, `total` counts
+all matching runs. A live check still refreshes all active runs and reports their alerts.
+
 `ck watch --state` prints what ck saved at its last check without asking Kaggle (the MCP `get_monitor_state` tool gives the
 same), including whether a submit or a GPU run is OK right now:
 
