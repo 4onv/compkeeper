@@ -143,6 +143,43 @@ def test_cli_kernels_track_and_list(env, capsys):
     assert main(["--dir", str(env.root), "kernels", "fetch"], adapter=env.fake) == 2
 
 
+def test_cli_filters_saved_kernels_by_status(env, capsys):
+    env.fake.add_run("alice/first", 1, "queued")
+    env.fake.add_run("alice/second", 1, "running")
+    for ref in ("alice/first", "alice/second"):
+        kernels.track(env.ctx, ref)
+    kernels.check(env.ctx)
+    kernels.track(env.ctx, "alice/first/v2")  # unknown until the next check
+    args = ["--dir", str(env.root), "kernels"]
+    assert main([*args, "--status", "queued", "--no-check"], adapter=env.fake) == 0
+    text = capsys.readouterr().out
+    assert "alice/first" in text and "alice/second" not in text
+
+    assert main([*args, "list", "--no-check", "--status", "queued,running", "--json"], adapter=env.fake) == 0
+    d = json.loads(capsys.readouterr().out)
+    assert not d["checked"] and d["total"] == 2
+    assert {k["status"] for k in d["kernels"]} == {"queued", "running"}
+    assert kernels.listing(env.ctx, live=False)["total"] == 3
+
+    assert main([*args, "--no-check", "--status", "complete"], adapter=env.fake) == 0
+    assert "No matching" in capsys.readouterr().out
+
+
+def test_kernel_status_filter_precedes_limit(env):
+    kernels._upsert(env.ctx, "alice/train", 1, "track", "gpu", "complete")
+    kernels._upsert(env.ctx, "alice/train", 2, "track", "gpu", "running")
+    d = kernels.listing(env.ctx, live=False, limit=1, status="complete")
+    assert d["total"] == 1 and d["kernels"][0]["version"] == 1
+
+
+def test_cli_rejects_unknown_kernel_status(env, capsys):
+    args = ["--dir", str(env.root), "kernels", "--status", "queued,waiting", "--no-check"]
+    assert main(args, adapter=env.fake) == 2
+    err = capsys.readouterr().err
+    assert "waiting" in err and "Fix:" in err
+    assert all(status in err for status in kernels.ACTIVE + kernels.ENDED)
+
+
 def test_scan_reads_plain_text_and_json_lines_and_masks_many_kinds():
     text, runtime = scan.decode_log('{"stream_name":"stdout","time":5.5,"data":"a\\n"}\n,{"time":9,"data":"b\\n"}')
     assert (text, runtime) == ("a\nb\n", 9.0)

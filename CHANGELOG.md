@@ -2,6 +2,10 @@
 
 All notable changes. Versions follow SemVer. Store changes always ship a migration.
 
+## Unreleased
+
+- `ck kernels --status queued,running` filters notebook runs by one or more statuses in text and JSON.
+
 ## 0.4.1 (2026-12-31)
 
 - After your first successful `ck init`, ck prints one line asking for a GitHub star. It shows once ever, only in a terminal,

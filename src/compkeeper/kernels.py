@@ -386,15 +386,24 @@ def _row_dict(ctx: Context, r) -> dict:
     }
 
 
-def listing(ctx: Context, live: bool = True, limit: int = 20) -> dict:
-    """`ck kernels`: check the active versions (unless live=False), then list the tracked ones, newest first."""
+def listing(ctx: Context, live: bool = True, limit: int = 20, *, status: str | None = None) -> dict:
+    """Check active versions if requested, then filter tracked runs before applying the display limit."""
+    where = "tracked=1"
+    statuses = []
+    if status is not None:
+        statuses = [s.strip().lower() for s in status.split(",")]
+        for name in statuses:
+            if name not in ACTIVE + ENDED:
+                raise UsageError(f"Unknown notebook status '{name}'.", f"Choose from: {', '.join(ACTIVE + ENDED)}")
+        where += f" AND status IN ({','.join('?' for _ in statuses)})"
+
     checked = check(ctx) if live else {"alerts": [], "discovered": []}
     rows = ctx.store.db.execute(
-        "SELECT * FROM kernels WHERE tracked=1 ORDER BY (status IN ('unknown','queued','running')) DESC,"
+        f"SELECT * FROM kernels WHERE {where} ORDER BY (status IN ('unknown','queued','running')) DESC,"
         " COALESCE(ended_utc, first_seen_utc) DESC LIMIT ?",
-        (limit,),
+        (*statuses, limit),
     ).fetchall()
-    total = ctx.store.db.execute("SELECT COUNT(*) FROM kernels WHERE tracked=1").fetchone()[0]
+    total = ctx.store.db.execute(f"SELECT COUNT(*) FROM kernels WHERE {where}", statuses).fetchone()[0]
     return {
         "competition": ctx.cfg.competition,
         "checked": live,
